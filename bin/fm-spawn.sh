@@ -3673,6 +3673,7 @@ mkdir -p "$TASK_TMP/gotmp"
 mkdir -p "$STATE"
 STATE_REAL=$(cd "$STATE" && pwd -P)
 TURNEND="$STATE_REAL/$ID.turn-ended"
+TURNPROGRESS="$STATE_REAL/$ID.turn-progress"
 exclude_path() {
   local rel=$1 EXCL
   EXCL=$(git -C "$WT" rev-parse --git-path info/exclude 2>/dev/null || true)
@@ -3765,9 +3766,14 @@ if [ "$KIND" != secondmate ]; then
       # never leave a stale busy record. Claude fires no hook for a manual
       # interrupt: fm-control preserves the adapter-owned state, while the
       # legacy fm-send --key Escape path records idle/fm-interrupt. Stop keeps
-      # the turn-ended NOTIFICATION touch for the watcher. Every
-      # hook command tolerates a refused event (|| true) so a stale-gen writer
-      # can never break Claude's own lifecycle. The PreToolUse Bash hook is the
+      # the turn-ended NOTIFICATION touch for the watcher. PreToolUse,
+      # PostToolUse, and PostToolUseFailure (a failed call ends there, not in
+      # PostToolUse), with no matcher so every tool (subagent calls included)
+      # counts, only touch the state/<id>.turn-progress tool-boundary marker that
+      # fm-watch.sh's busy-turn bound ages; it is never a wake signal and never
+      # rewrites the busy record. Every hook command tolerates a refused event or
+      # a missing state directory (|| true) so firstmate can never break
+      # Claude's own lifecycle. The second, Bash-matched PreToolUse hook is the
       # crew signal guard; Claude blocks on its exit 2 and needs --claude to
       # keep stdout empty on deny.
       mkdir -p "$WT/.claude"
@@ -3804,8 +3810,9 @@ SH
 )
       j_signal=$(json_escape "bash -c $(shell_quote "$signal_hook_body") signal-guard $(shell_quote "$SIGNAL_GUARD") $(shell_quote "$SIGNAL_SCOPE")")
       j_signal=${j_signal//$'\n'/\\n}
+      j_progress=$(json_escape "touch $(shell_quote "$TURNPROGRESS") 2>/dev/null || true")
       cat > "$WT/.claude/settings.local.json" <<EOF
-{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$j_signal"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$j_submit"}]}],"Stop":[{"hooks":[{"type":"command","command":"$j_stop"}]}],"StopFailure":[{"hooks":[{"type":"command","command":"$j_stopfail"}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"$j_sessionend"}]}]}}
+{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$j_submit"}]}],"PreToolUse":[{"hooks":[{"type":"command","command":"$j_progress"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"$j_signal"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"$j_progress"}]}],"PostToolUseFailure":[{"hooks":[{"type":"command","command":"$j_progress"}]}],"Stop":[{"hooks":[{"type":"command","command":"$j_stop"}]}],"StopFailure":[{"hooks":[{"type":"command","command":"$j_stopfail"}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"$j_sessionend"}]}]}}
 EOF
       exclude_path '.claude/settings.local.json'
       ;;
