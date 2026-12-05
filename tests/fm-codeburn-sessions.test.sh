@@ -149,3 +149,25 @@ pass 'a reused scan missing a newly registered session refreshes once'
 FM_CODEBURN_CACHE_TTL='' "$USAGE" t1 --json >/dev/null || fail 'empty reuse window read failed'
 [ "$(scans)" = 2 ] || fail 'an empty reuse window setting disabled reuse'
 pass 'an empty reuse window setting keeps the default window'
+
+# A rowless session whose file predates the reused scan keeps reusing it, while
+# a session file changed after that scan earns one fresh scan.
+fm_write_meta "$FM_HOME/state/t7.meta" "worktree=$TMP_ROOT/pool" 'harness=codex' 'spawned_at=2026-09-13T00:00:00Z' 'kind=ship'
+node "$SESSION" init t7 2026-09-13T00:00:00Z >/dev/null || fail 'initialize t7'
+stamp=$(node "$SESSION" register t7 codex "$TMP_ROOT/pool") || fail 'register t7'
+printf 't7 %s\n' "$stamp" >> "$TMP_ROOT/stamps"
+write_fixture 1
+jq '[.[] | select(.sessionId != "t7")]' "$FM_USAGE_FIXTURE" > "$FM_USAGE_FIXTURE.tmp" && mv "$FM_USAGE_FIXTURE.tmp" "$FM_USAGE_FIXTURE"
+touch -t 202001010000 "$CODEX_HOME/sessions/t7.jsonl"
+before=$(scans)
+for _ in 1 2 3; do
+  if "$USAGE" t7 --json >/dev/null 2>"$TMP_ROOT/t7.err"; then fail 'a rowless session read reported usage'; fi
+done
+assert_contains "$(cat "$TMP_ROOT/t7.err")" 'codeburn rows unavailable' 'a rowless session names its missing rows'
+[ "$(scans)" = "$before" ] || fail "an unchanged rowless session ran $(( $(scans) - before )) extra full scans"
+touch "$CODEX_HOME/sessions/t7.jsonl"
+"$USAGE" t7 --json >/dev/null 2>&1 && fail 'a rowless session read reported usage after its file changed'
+[ "$(scans)" = $((before + 1)) ] || fail 'a session file changed after the reused scan did not refresh it once'
+"$USAGE" t7 --json >/dev/null 2>&1 && fail 'a rowless session read reported usage after the refresh'
+[ "$(scans)" = $((before + 1)) ] || fail 'a rowless session rescanned after the refresh already covered its file'
+pass 'only a session file changed after the reused scan triggers a fresh scan'
