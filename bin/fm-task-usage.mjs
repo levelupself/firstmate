@@ -35,12 +35,20 @@ try {
     // Live reads share one recent host-wide scan; a snapshot measures a scan
     // started after its request, and no read accepts a scan older than the
     // persisted snapshot, so measured totals never regress.
-    const requested=Date.now(), ttl=Number(process.env.FM_CODEBURN_CACHE_TTL??60)
+    // A reused scan that predates a newly registered session is retried once
+    // against a scan started after this read's request.
+    const requested=Date.now(), ttl=Number(process.env.FM_CODEBURN_CACHE_TTL||60)
     let minStartMs=mode==='--snapshot'?requested:requested-(Number.isFinite(ttl)&&ttl>=0?ttl:60)*1000
     if(fs.existsSync(snapshot)) minStartMs=Math.max(minStartMs,fs.statSync(snapshot).mtimeMs)
     const timeout=Number(process.env.FM_TASK_USAGE_TIMEOUT||60)
     const reportPath='codeburn sessions report'
-    const report=sharedSessions({minStartMs,timeoutMs:Number.isFinite(timeout)&&timeout>0?timeout*1000:60000})
+    const timeoutMs=Number.isFinite(timeout)&&timeout>0?timeout*1000:60000
+    let scan=sharedSessions({minStartMs,timeoutMs})
+    if(scan.started_ms<requested&&Array.isArray(scan.report)) {
+      const rows=new Set(scan.report.map(row=>row.provider+'\0'+row.sessionId))
+      if([...keys.keys()].some(key=>!rows.has(key))) scan=sharedSessions({minStartMs:requested,timeoutMs:Math.max(0,requested+timeoutMs-Date.now())})
+    }
+    const report=scan.report
     if(!Array.isArray(report)) throw new Error(`unsupported codeburn session report in ${reportPath}`)
     const modelsByKey=new Map(), seen=new Set()
     const totals={calls:0,input_tokens:0,output_tokens:0,cache_read_tokens:0,cache_write_tokens:0,cost_usd:0}

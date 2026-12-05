@@ -1,9 +1,9 @@
 // Host-wide shared `codeburn sessions --period all` scan for fm-task-usage.mjs.
 // The full scan is expensive, so every caller on the host reads one cached
 // result and at most one scan runs at a time.
-// sharedSessions({minStartMs,timeoutMs}) returns the parsed report of a scan
-// that started at or after minStartMs, reusing the cache when one qualifies,
-// otherwise waiting for the single scan lock and scanning itself. A caller that
+// sharedSessions({minStartMs,timeoutMs}) returns {started_ms,report}, the parsed
+// report of a scan that started at or after minStartMs, reusing the cache when
+// one qualifies, otherwise waiting for the single scan lock and scanning itself. A caller that
 // cannot get a qualifying result before timeoutMs elapses throws instead of
 // starting another scan.
 // Cache: FM_CODEBURN_CACHE_DIR, default ${XDG_CACHE_HOME:-~/.cache}/firstmate/codeburn-sessions.
@@ -31,16 +31,21 @@ function cacheFile(dir) {
   return path.join(dir, key + '.scan')
 }
 
-function readCache(file) {
-  let text
-  try { text = fs.readFileSync(file, 'utf8') } catch { return null }
-  const split = text.indexOf('\n')
-  if (split < 0) return null
+// Returns the cached report only when its scan started at or after minStartMs,
+// checking the header before reading or parsing the report body.
+function readCache(file, minStartMs) {
+  let fd
+  try { fd = fs.openSync(file, 'r') } catch { return null }
   try {
-    const header = JSON.parse(text.slice(0, split))
-    if (header?.schema !== SCHEMA || !Number.isFinite(header.started_ms)) return null
-    return {started_ms: header.started_ms, report: JSON.parse(text.slice(split + 1))}
-  } catch { return null }
+    const head = Buffer.alloc(4096)
+    const n = fs.readSync(fd, head, 0, head.length, 0)
+    const split = head.subarray(0, n).indexOf(10)
+    if (split < 0) return null
+    const header = JSON.parse(head.subarray(0, split).toString('utf8'))
+    if (header?.schema !== SCHEMA || !Number.isFinite(header.started_ms) || header.started_ms < minStartMs) return null
+    const text = fs.readFileSync(fd, 'utf8')
+    return {started_ms: header.started_ms, report: JSON.parse(text.slice(text.indexOf('\n') + 1))}
+  } catch { return null } finally { fs.closeSync(fd) }
 }
 
 function writeCache(file, startedMs, stdout) {
@@ -94,13 +99,13 @@ export function sharedSessions({minStartMs, timeoutMs}) {
   const file = cacheFile(dir), lock = path.join(dir, 'scan.lock')
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    let cached = readCache(file)
-    if (cached && cached.started_ms >= minStartMs) return cached.report
+    let cached = readCache(file, minStartMs)
+    if (cached) return cached
     const token = tryLock(lock, deadline)
     if (token) {
       try {
-        cached = readCache(file)
-        if (cached && cached.started_ms >= minStartMs) return cached.report
+        cached = readCache(file, minStartMs)
+        if (cached) return cached
         const remaining = deadline - Date.now()
         if (remaining <= 0) throw new Error(`codeburn sessions scan budget exhausted before ${file} could refresh`)
         const startedMs = Date.now()
@@ -109,7 +114,7 @@ export function sharedSessions({minStartMs, timeoutMs}) {
         let report
         try { report = JSON.parse(result.stdout) } catch (e) { throw new Error(`unparsable codeburn session report for ${file}: ${e.message}`) }
         writeCache(file, startedMs, result.stdout)
-        return report
+        return {started_ms: startedMs, report}
       } finally { unlock(lock, token) }
     }
     if (Date.now() >= deadline) throw new Error(`codeburn sessions scan held by another process past this read's budget (${lock})`)
