@@ -2,10 +2,11 @@
 # Show or persist session-stamped codeburn usage for one task.
 # Usage: fm-task-usage.sh <task-id> [--json|--snapshot]
 # See fm-task-session.mjs for write-once launch identities and fm-task-usage.mjs
-# for the snapshot schema, bounded report query, and session-ID join.
+# for the snapshot schema, bounded report query, and session-ID join, and
+# fm-codeburn-sessions.mjs for the host-wide shared scan.
 set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-case "${1:-}" in -h|--help) sed -n '2,5s/^# //p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,6s/^# //p' "$0"; exit 0 ;; esac
 if [ "${2:-}" != --snapshot ]; then
   exec node "$SCRIPT_DIR/fm-task-usage.mjs" "$@"
 fi
