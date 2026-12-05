@@ -5,11 +5,11 @@
 // Usage: fm-task-usage.sh <id> [--json|--snapshot]
 // Every read joins codeburn session rows by provider/sessionId against exact
 // local stamps. No date, encoded project path, or ancestry decides ownership.
+// The report comes from the host-wide shared scan in fm-codeburn-sessions.mjs.
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
-import {spawnSync} from 'node:child_process'
 import {data,state,taskDir,read,json,identity,index} from './fm-task-session.mjs'
+import {sharedSessions} from './fm-codeburn-sessions.mjs'
 
 const [id,mode='']=process.argv.slice(2)
 function compact(u) {
@@ -21,7 +21,6 @@ const number=(row,key,file)=>{
   if(typeof n!=='number'||!Number.isFinite(n)||n<0) throw new Error(`invalid ${key} in codeburn store ${file}`)
   return n
 }
-let tmp
 try {
   if(!['','--json','--snapshot'].includes(mode)) throw new Error('usage: fm-task-usage.sh <id> [--json|--snapshot]; pre-launch baselines are no longer inferred')
   const snapshot=path.join(taskDir(id),'usage.json'), metaPath=path.join(state,id+'.meta')
@@ -33,15 +32,15 @@ try {
     const task=identity(id)
     if(task.spawned_at!==meta.spawned_at) throw new Error(`task creation identity mismatch in ${metaPath}`)
     const owned=index(id), keys=new Map(owned.map(s=>[s.provider+'\0'+s.id,s]))
-    tmp=fs.mkdtempSync(path.join(os.tmpdir(),'fm-task-usage-'))
-    const reportPath=path.join(tmp,'sessions.json')
+    // Live reads share one recent host-wide scan; a snapshot measures a scan
+    // started after its request, and no read accepts a scan older than the
+    // persisted snapshot, so measured totals never regress.
+    const requested=Date.now(), ttl=Number(process.env.FM_CODEBURN_CACHE_TTL??60)
+    let minStartMs=mode==='--snapshot'?requested:requested-(Number.isFinite(ttl)&&ttl>=0?ttl:60)*1000
+    if(fs.existsSync(snapshot)) minStartMs=Math.max(minStartMs,fs.statSync(snapshot).mtimeMs)
     const timeout=Number(process.env.FM_TASK_USAGE_TIMEOUT||60)
-    const result=spawnSync(process.env.FM_CODEBURN_BIN||'codeburn',[
-      '--timezone','UTC','sessions','--period','all','--format','json',
-    ],{encoding:'utf8',timeout:Number.isFinite(timeout)&&timeout>0?timeout*1000:60000,maxBuffer:64*1024*1024})
-    if(result.error||result.status!==0) throw new Error(`codeburn sessions unavailable at ${reportPath}: ${result.error?.message||result.stderr||result.status}`)
-    fs.writeFileSync(reportPath,result.stdout,{mode:0o600})
-    const report=json(reportPath)
+    const reportPath='codeburn sessions report'
+    const report=sharedSessions({minStartMs,timeoutMs:Number.isFinite(timeout)&&timeout>0?timeout*1000:60000})
     if(!Array.isArray(report)) throw new Error(`unsupported codeburn session report in ${reportPath}`)
     const modelsByKey=new Map(), seen=new Set()
     const totals={calls:0,input_tokens:0,output_tokens:0,cache_read_tokens:0,cache_write_tokens:0,cost_usd:0}
@@ -94,4 +93,3 @@ try {
     console.log(mode==='--json'?JSON.stringify(u):compact(u))
   }
 } catch(e) { console.error(`fm-task-usage: ${e.message}`);process.exitCode=1 }
-finally {if(tmp) fs.rmSync(tmp,{recursive:true,force:true})}
