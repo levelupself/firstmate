@@ -130,3 +130,22 @@ out=$(FM_FLEET_USAGE_TIMEOUT=30 "$ROOT/bin/fm-fleet-snapshot.sh" --json 2>/dev/n
 printf '%s' "$out" | jq -e '[.tasks[] | select(.usage.schema == "fm-task-usage.v3")] | length == 5' >/dev/null \
   || fail "fleet snapshot lost per-task usage: $out"
 pass 'a fleet snapshot over many tasks runs one full scan'
+
+# A task that registers a session after the shared scan started still reads its
+# rows: the reused scan lacks them, so the read waits for one fresh scan.
+fm_write_meta "$FM_HOME/state/t6.meta" "worktree=$TMP_ROOT/pool" 'harness=codex' 'spawned_at=2026-09-13T00:00:00Z' 'kind=ship'
+node "$SESSION" init t6 2026-09-13T00:00:00Z >/dev/null || fail 'initialize t6'
+stamp=$(node "$SESSION" register t6 codex "$TMP_ROOT/pool") || fail 'register t6'
+printf 't6 %s\n' "$stamp" >> "$TMP_ROOT/stamps"
+write_fixture 1
+"$USAGE" t6 --json > "$TMP_ROOT/t6.json" 2>"$TMP_ROOT/t6.err" || fail "a session newer than the shared scan was unavailable: $(cat "$TMP_ROOT/t6.err")"
+[ "$(cost_of "$TMP_ROOT/t6.json")" = 6 ] || fail "t6 read the wrong spend: $(cat "$TMP_ROOT/t6.json")"
+[ "$(scans)" = 2 ] || fail "a reused scan missing a new session ran $(scans) full scans"
+"$USAGE" t1 --json >/dev/null || fail 'read after the refresh failed'
+[ "$(scans)" = 2 ] || fail 'a read with every session present rescanned'
+pass 'a reused scan missing a newly registered session refreshes once'
+
+# An empty reuse window setting falls back to the default instead of disabling reuse.
+FM_CODEBURN_CACHE_TTL='' "$USAGE" t1 --json >/dev/null || fail 'empty reuse window read failed'
+[ "$(scans)" = 2 ] || fail 'an empty reuse window setting disabled reuse'
+pass 'an empty reuse window setting keeps the default window'
