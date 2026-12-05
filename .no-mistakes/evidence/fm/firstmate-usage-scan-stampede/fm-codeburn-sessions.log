@@ -1,0 +1,11 @@
+ok - concurrent live reads coalesce into one full scan with per-task spend intact
+ok - a live read inside the reuse window reuses the shared scan
+ok - snapshots always measure a fresh scan and later live reads never regress
+ok - concurrent snapshots serialize their full scans
+ok - a zero reuse window forces a fresh scan
+ok - a dead process scan lock is reclaimed
+ok - a read waiting on a live scan holder stops at its budget without scanning
+ok - a fleet snapshot over many tasks runs one full scan
+ok - a reused scan missing a newly registered session refreshes once
+ok - an empty reuse window setting keeps the default window
+ok - only a session file changed after the reused scan triggers a fresh scan

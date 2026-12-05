@@ -1,0 +1,9 @@
+### Scenario (re-driven): cache-miss while another live process holds the host-wide scan lock, with state/usage-cache seeded from a prior real reading
+seeded usage-cache for t1..t5 (t6 deliberately left unseeded)
+fleet exit=0 wall=7.918135535s new full scans=0
+t1	cost_usd=0.0008799999999999999	stale=true	status=ok
+t2	cost_usd=0.0017599999999999998	stale=true	status=ok
+t3	cost_usd=0.00264	stale=true	status=ok
+t4	cost_usd=0.0035199999999999997	stale=true	status=ok
+t5	cost_usd=0.0044	stale=true	status=ok
+t6	cost_usd=0	stale=false	status=unavailable

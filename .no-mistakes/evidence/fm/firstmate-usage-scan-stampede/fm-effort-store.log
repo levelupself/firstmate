@@ -1,0 +1,74 @@
+ok - manual annotations reject lifecycle-owned outcome and timestamp fields
+ok - manual annotations reject pipeline-owned process fields
+ok - rebuild builds the store from raw lifecycle capture, durable task usage, and git
+ok - merge timestamp remains missing without lifecycle proof
+ok - PR-open timestamp remains missing without forge lifecycle proof
+ok - pipeline process cost remains missing without a structured run record
+ok - ingestion joins raw dispatch, git structure, and durable codeburn effort on one task
+ok - commit linking keeps prefix-related task identifiers isolated
+ok - task-bounded usage snapshots keep pooled-worktree occupants distinct
+ok - actual model, tokens, and cost come from the durable task snapshot
+ok - an absent source records NULL and missing; a present source that found nothing records zero
+ok - tasks that ran during broken attribution are visibly missing rather than silently zero
+ok - legacy broken-attribution snapshots are discovered but their zero totals remain missing
+ok - a baseline-only pre-tracking task remains visible with NULL values and a stamped reason
+ok - declared legacy rows are parsed while genuinely unstructured lines retain a stated issue
+ok - round_reasons records discovery and churn separately, exactly as given
+ok - failed_loudly and failed_quietly are recorded per task and never inferred
+ok - annotations are validated rather than coerced into a value nobody gave
+ok - durability skips an intermediate modifier while retaining links to the introducing task across a rename
+ok - binary diff measurements remain NULL at file and task levels while known counts remain real
+ok - the store is fully rebuildable: deleting it and rebuilding reproduces identical content
+ok - recorded-by-hand fields survive a delete and rebuild
+ok - lifecycle capture creates and populates the store without a remembered rebuild
+ok - PR timestamps before launch produce a missing duration
+ok - impossible launch timestamps invalidate lifecycle and usage attribution
+ok - impossible PR, end, and teardown timestamps remain missing
+ok - arbitrary and unproven landing outcomes remain missing
+ok - usage without a valid launch baseline remains missing
+ok - malformed sessions makes the entire usage source missing
+ok - numeric-looking strings make the entire usage source missing
+ok - non-numeric model totals make the entire usage source missing
+ok - malformed model collections make the entire usage source missing
+ok - inconsistent model collections make the entire usage source missing
+ok - duplicate durable model identities remain missing without aborting rebuild
+ok - durable merge receipt supplies missing merge lifecycle proof
+ok - an unavailable forge merge time remains NULL while the sanctioned outcome stays merged
+ok - symlinked merge receipts remain untrusted
+ok - duplicate merge receipt identity and authorization remain untrusted
+ok - incomplete or unauthorized merge receipts remain untrusted
+ok - out-of-range merge receipt timestamps remain missing
+ok - absent, empty, and pre-launch merge timestamps remain missing
+ok - completed local receipt supplies local landing lifecycle proof
+ok - symlinked local receipts remain untrusted
+ok - duplicate local receipt identity and event time remain untrusted
+ok - impossible, pre-launch, and empty local timestamps remain missing
+ok - prepared local receipt does not prove landing
+ok - reused task IDs cannot inherit prior launch receipts
+ok - reused task IDs cannot inherit prior usage snapshots
+ok - lifecycle capture is idempotent and delete-and-rebuild reproduces it
+ok - codeburn export records backfill exact task windows and classify every unattributed dollar
+ok - backfill prefers separator-normalized exact paths and refuses lossy ambiguity
+ok - backfill replacement is explicit, preserving, and byte-idempotent
+ok - reporting exposes project coverage and the documented backfill command
+ok - capture stores peak context, compactions, and restarts on the task row and leaves unbound tasks missing
+ok - report groups outcome by compaction bucket and exposes the per-task context signal
+ok - capture stores the per-tool, per-class, largest-result, and per-turn attribution beside the task summary columns
+ok - missing attribution is missing, an empty bound record is a flagged issue, and a request without tool calls is a real zero
+ok - a codex rollout captures through the same attribution path
+ok - reports show the class split per task and the per-task timeline summary with the largest jumps
+ok - the attribution is forward-only durable evidence and the rebuild contract covers every new table
+ok - CI capture records the forge run ledger for a directly merged PR
+ok - CI capture refuses a conflicting PR and an open PR
+ok - a train merge captures its own ledger and every manifest member as landed through it
+ok - a member PR closed by a train names the train from its closing comment or its Done row
+ok - reports expose CI minutes and queue minutes per task and per landed card
+ok - train resolution skips the PR itself in closing comments and Done rows
+ok - an unmerged train records its own ledger and lands no member through it
+ok - an existing ledger is kept only for the same task and PR
+ok - a repeated run id is recorded once from the forge and invalidates a stored ledger without breaking rebuild
+ok - the manifest path keeps a member ledger only for the same task and PR
+ok - the CI ledger is durable evidence and rebuild never reaches the forge
+ok - a ledger bound to a different PR is missing, never silently joined
+ok - the one-time backfill captures landed receipts idempotently and names what it could not read
+ok - --replace-existing recaptures the named ledger and never a manifest member

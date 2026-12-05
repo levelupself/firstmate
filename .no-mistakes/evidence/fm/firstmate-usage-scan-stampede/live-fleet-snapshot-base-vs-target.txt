@@ -1,0 +1,23 @@
+## run-base (base-commit-74356a1)  exit=0  wall=9.761427025s
+full codeburn scans: 8   overlapping-scan events: 7
+peak concurrent scans: 8
+t1	fm-task-usage.v3	cost_usd=0.0008799999999999999	calls=3	stale=false
+t2	fm-task-usage.v3	cost_usd=0.0017599999999999998	calls=3	stale=false
+t3	fm-task-usage.v3	cost_usd=0.00264	calls=3	stale=false
+t4	fm-task-usage.v3	cost_usd=0.0035199999999999997	calls=3	stale=false
+t5	fm-task-usage.v3	cost_usd=0.0044	calls=3	stale=false
+t6	fm-task-usage.v3	cost_usd=0.00528	calls=3	stale=false
+t7	fm-task-usage.v3	cost_usd=0.00616	calls=3	stale=false
+t8	fm-task-usage.v3	cost_usd=0.007039999999999999	calls=3	stale=false
+
+## run-target (target-commit-17e2d69)  exit=0  wall=10.326650396s
+full codeburn scans: 1   overlapping-scan events: 0
+peak concurrent scans: 1
+t1	fm-task-usage.v3	cost_usd=0.0008799999999999999	calls=3	stale=false
+t2	fm-task-usage.v3	cost_usd=0.0017599999999999998	calls=3	stale=false
+t3	fm-task-usage.v3	cost_usd=0.00264	calls=3	stale=false
+t4	fm-task-usage.v3	cost_usd=0.0035199999999999997	calls=3	stale=false
+t5	fm-task-usage.v3	cost_usd=0.0044	calls=3	stale=false
+t6	fm-task-usage.v3	cost_usd=0.00528	calls=3	stale=false
+t7	fm-task-usage.v3	cost_usd=0.00616	calls=3	stale=false
+t8	fm-task-usage.v3	cost_usd=0.007039999999999999	calls=3	stale=false

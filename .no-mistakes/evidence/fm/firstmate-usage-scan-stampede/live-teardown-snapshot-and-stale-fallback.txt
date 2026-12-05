@@ -1,0 +1,21 @@
+### Scenario: teardown --snapshot x3 racing a fleet-snapshot pass + 2 extra fleet passes
+after warm fleet pass: scans=1
+new full scans for 3 snapshots + 2 fleet passes: 2   overlap events: 0   peak concurrent scans (whole run): 1
+t1 usage.json cost_usd=0.00116 calls=4
+t2 usage.json cost_usd=0.0017599999999999998 calls=3
+t3 usage.json cost_usd=0.00264 calls=3
+pre-growth t1 cost from warm pass: 0.0008799999999999999
+later live read t1 cost_usd=0.00116 (must equal snapshot, never older)
+
+### Scenario: cache-miss while another process holds the scan lock -> stale fallback, no extra scan
+fleet exit=0 wall=4.677030517s new scans=0
+t1	cost_usd=0	stale=false	status=unavailable
+t2	cost_usd=0	stale=false	status=unavailable
+t3	cost_usd=0	stale=false	status=unavailable
+t4	cost_usd=0	stale=false	status=unavailable
+t5	cost_usd=0	stale=false	status=unavailable
+t6	cost_usd=0	stale=false	status=unavailable
+
+### Scenario: dead-holder lock is reclaimed
+{"id":"t4","cost_usd":0.0035199999999999997}
+new scans=1 lock-left=no

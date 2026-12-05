@@ -1,0 +1,109 @@
+ok - build output: rust
+ok - build output: non-rust
+ok - build output: refused
+ok - build output: reacquired
+ok - footprint gate: an over-budget copy is refused with its largest paths and every record intact
+ok - footprint gate: an under-budget copy is returned and its record retired
+ok - footprint gate: the return prune runs before the measurement
+ok - footprint gate: --footprint-override --reason proceeds and records the reason
+ok - footprint gate: --footprint-override without --reason is rejected before any change
+ok - failed ignored listing refuses measurement, reporting, and forced teardown
+ok - measurement and reports preserve literal Git and child paths without following symlinks
+ok - forced retirement gates direct and nested descendants and preserves records on refusal
+ok - local-only worktree with HEAD on a fork remote is torn down (fix holds)
+fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/tasks-axi-reminder/data/task-x1
+teardown: warning: could not snapshot codeburn usage for task-x1
+ok - teardown preserves an open PR as poll-owned in-flight work
+fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/no-backlog-present/data/task-x1
+teardown: warning: could not snapshot codeburn usage for task-x1
+ok - teardown reports and proceeds when the home has no backlog
+ok - teardown refuses a missing row that no landed evidence backs
+fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/pruned-record-landed/data/task-x1
+teardown: warning: could not snapshot codeburn usage for task-x1
+ok - a finished task whose record retention pruned is cleaned up without hand recovery
+ok - unlanded work still refuses cleanup after retention prunes its record
+ok - pruned open PR retains its worktree and merge poll despite remote reachability
+ok - stale launch-bound receipt cannot authorize pushed work after retention
+ok - pruned record requires proof covering the pushed parent of a replayed patch
+fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/tasks-axi-manual-optout/data/task-x1
+teardown: warning: could not snapshot codeburn usage for task-x1
+ok - teardown honors config/backlog-backend=manual even when tasks-axi is compatible
+ok - manual cleanup refuses an existing backlog without its task row
+ok - manual cleanup refuses unverifiable backlog data
+ok - local-only worktree with truly unpushed work is refused (safety preserved)
+ok - local-only worktree with work merged into local main is torn down (no regression)
+ok - no-mistakes worktree with HEAD on origin is torn down (no regression)
+ok - no-mistakes worktree with genuinely unlanded work is refused (safety preserved)
+ok - local-only worktree with unpushed work is torn down under --force (escape hatch)
+ok - teardown completes when an exact busy-state sidecar is already absent
+ok - herdr teardown removes pane-owned escalation dedupe state
+ok - teardown removes the task's volatile state/usage-cache entry
+ok - teardown captures effort before volatile metadata removal and rebuild reproduces it
+ok - herdr flat teardown refuses before returning the isolated copy under lock contention and the retry completes cleanly
+ok - herdr teardown queues behind a healthy presentation lock holder instead of refusing
+ok - herdr teardown falls back to the default queue budget when a poll knob is misconfigured
+ok - herdr flat teardown never erases records when pane presence is unparseable
+ok - herdr flat teardown preflight refuses before every destructive change
+ok - forced secondmate teardown preflights every Herdr child before cleanup mutation
+ok - forced secondmate teardown bounds every session lock taken while already holding one
+ok - forced secondmate teardown holds every descendant lifecycle and metadata lock
+ok - forced secondmate teardown retains Herdr child identity until exact pane disappearance
+ok - forced teardown retains a nested secondmate home and its grandchild's Herdr identity when the grandchild close is unconfirmed
+ok - herdr projection teardown retires its journal only after confirming the exact recorded pane is gone
+ok - herdr projection teardown retains every record when post-close presence is unknown
+ok - herdr projection teardown surfaces failed focus restoration without turning confirmed cleanup into a hard failure
+ok - squash-merged + deleted-branch worktree (PR merged) is torn down (the fix)
+ok - squash-merged PR accepts a local HEAD that is an ancestor of the final PR head
+ok - teardown discovers a merged PR by branch name and tears down when no pr= was ever recorded
+ok - squash-merged PR accepts replayed unpushed local patches contained in the PR head
+ok - merged PR does not allow teardown after a later local commit
+ok - fm-pr-check does not refresh PR head after HEAD moves
+ok - fm-pr-check records the remote PR head when the local worktree lags
+ok - worktree whose content already landed in the default branch is torn down (content fallback)
+ok - content fallback refreshes origin default before comparing trees
+ok - dirty worktree is refused even when its committed work has landed (dirty always wins)
+ok - skip-worktree entries are refused with the hidden tracked path and flag named
+ok - assume-unchanged entries are refused with the hidden tracked path and flag named
+ok - gh lookup error with content not in default refuses (fail-safe)
+ok - provably-stale worktree index.lock (old, no live holder) is cleared and teardown succeeds
+ok - live-held worktree index.lock is never removed and teardown refuses
+ok - lsof errors leave worktree index.lock in place and refuse teardown
+ok - stale lock cleanup rechecks and refuses dirty worktree before return
+ok - normal repo index.lock is resolved from the worktree and cleared when stale
+ok - lock mtime read failures leave worktree index.lock in place and refuse teardown
+ok - transient index.lock cleared after first failed return is retried successfully without force-remove
+ok - persistent index.lock exhausts retries and refuses without force-removing the lock
+ok - empty retry wait overrides use the default without aborting teardown
+ok - fractional legacy retry wait remains supported without arithmetic
+ok - a task's own parked no-mistakes run is aborted, not orphaned, before the worker is removed
+ok - teardown refuses before reap or removal when a task-owned run remains parked
+ok - a different run cannot confirm the targeted abort
+ok - empty post-abort status is not accepted as confirmation
+ok - the CLI's exact run-not-found signal confirms completion
+ok - a parked run on another branch is never aborted by this task's teardown (ownership is precise)
+ok - a pipeline-owned parked run whose fix tip is absent here is still aborted, not orphaned
+ok - a pipeline-owned parked run bound to other code is never aborted by this teardown
+ok - a task-owned autonomous running step is left alone rather than aborted
+ok - a leaked descendant process rooted under the task's worktree is reaped by teardown, not left surviving
+ok - a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too
+ok - missing lsof falls back to reaping the tmux pane process group
+ok - an erroring lsof scan refuses teardown and preserves the task
+ok - a reused pid with a different start time is never force-killed
+ok - an exec change preserves birth identity and the process is reaped
+ok - a process spawned during grace is reaped on a later pass
+ok - persistent leaked processes refuse teardown after bounded retries
+ok - a process exiting during identity lookup does not block teardown
+ok - the run abort and the leaked-process reap both complete before the destructive worktree return
+ok - a merged early-torn-down record retires records-only when the pool re-leased its copy to another task
+ok - a lease-bound record returns its copy under its own lease and releases the ledger only after
+ok - a merged early-torn-down lease record retires records-only when the pool re-leased its copy
+ok - a merged early-torn-down lease record whose lease is already released never touches the copy again
+ok - a live lease record whose lease the pool no longer holds is refused by name, --force included
+ok - a lease-bound record refuses cleanup while the pool cannot answer for its lease
+ok - a lease-bound record whose recorded lease is malformed refuses by name, --force included, and returns nothing
+ok - an untracked early-torn-down record retires records-only when the ledger names another holder
+ok - a merged early-torn-down record whose returned copy sits free at trunk retires on the ordinary path
+ok - a merged early-torn-down record refuses when the pool inventory cannot vouch for its released copy
+ok - a pruned-row retirement of a merged early-torn-down record never judges the copy another task now holds
+ok - a merged early-torn-down record refuses by name when the pool reports its returned copy in use
+ok - a merged early-torn-down record still returns a copy that is still on its own branch

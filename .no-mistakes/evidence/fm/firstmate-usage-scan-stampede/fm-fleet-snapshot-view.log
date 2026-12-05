@@ -1,0 +1,52 @@
+ok - empty fleet snapshot and view use explicit absence markers
+ok - fixture snapshot covers task rows, backlog rows, pointers, and stable ordering
+ok - pipeline-owned validation step survives snapshot and fleet rendering
+ok - a reconciled run detail keeps the task title in the in-flight row
+ok - main_inventory discloses orphan/unstructured and clears when inventory is consistent
+ok - backlog normalization takes readiness, holds, and blockers from tasks-axi
+ok - snapshot event hints follow reconciled current state
+ok - durable fold keeps an open decision past a later unrelated event
+ok - a live secondmate endpoint preserves unrelated open decisions
+ok - captain-held parking preserves the unresolved live status decision
+ok - durable fold clears a decision only on a keyed resolution
+ok - a completed scout's stale decision surfaces as a report pointer, not pending
+ok - a scout still parked at a decision stays pending (terminal clear does not over-fire)
+ok - snapshot includes durable scout reports after teardown
+ok - snapshot parses tasks-axi rows and respects operational overrides
+ok - fleet snapshot and panel ready sets agree exactly with tasks-axi
+ok - ready separates dispatchable work from work the backlog cannot confirm
+ok - sibling captain decisions render exactly once and stay distinct at every width
+ok - ready keeps its plain count when every queued row is dispatchable
+ok - ready membership follows the live task records, not the later backlog edit
+ok - the blocked queue drops rows a worker already holds
+ok - snapshot derives all backlog projections from one source image
+ok - fleet view fits the terminal height and discloses truncation
+ok - fleet view renders the prioritized default, section groups, and each standalone section
+ok - fleet view buckets every task by reconciled state
+ok - fleet view degrades an unreadable task row to unknown
+fm-backend: endpoint target metadata exceeds 4096 bytes: /tmp/fm-fleet-snapshot.00Gc4h/oversized/state/large-status.meta
+fm-backend: endpoint target metadata exceeds 4096 bytes: /tmp/fm-fleet-snapshot.00Gc4h/oversized/state/large-status.meta
+ok - oversized backlog and status payloads stream through snapshot, fleet view, and bearings
+ok - snapshot, fleet view, and bearings leave data/ and state/ byte-for-byte and metadata-identical
+ok - watch mode redraws in a narrow pane and exits cleanly on Ctrl-C
+ok - watch mode computes before painting and erases residual lines from shorter frames
+ok - a watched banner outside the adopted fleet region keeps painting
+ok - a painter bound on the command line resolves geometry with no ambient pane identity
+ok - an incomplete or malformed explicit pane identity is refused rather than guessed at
+ok - a watched banner refuses to paint inside a bound frame it is not recorded for
+ok - a watched banner retires once the frame stops recording its pane
+ok - a bound banner retires when its frame record disappears
+ok - a deleted home cannot evict an exact pane with a live authoritative cwd
+ok - a recorded banner retires when its pane moves to another tab
+ok - one bound cockpit pane admits exactly one painter at a time
+ok - a banner launched before publication claims ownership when bound
+ok - a genuinely transient geometry failure recovers within the bounded retry budget
+ok - standalone geometry failures terminate without Herdr pane mutation
+ok - permanently unavailable geometry evicts its exact pane once without redraw retry
+ok - transient geometry retries are bounded and terminal exhaustion evicts once
+ok - the geometry probe names the exact condition behind every permanent stop
+ok - a half-supplied pane identity stops its own banner and leaves its rendering sibling alone
+ok - geometry probe diagnostics reach the terminal report exactly once and never a live frame
+ok - a recorded pane paints only with the authoritative process identity
+ok - a painter's forked child being foreground never unbinds its recorded pane
+ok - non-watch panel and --json output remain byte-exact

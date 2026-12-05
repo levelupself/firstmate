@@ -1,0 +1,19 @@
+ok - PR check and merge finish while derived ingestion is stalled
+ok - active PR lifecycle populates the effort store before teardown
+ok - PR check stamps PR-open time once and preserves it on retry
+ok - sanctioned PR merge preserves missing process cost for an unsettled run
+ok - sanctioned PR merge preserves missing process cost for incomplete findings
+ok - sanctioned PR merge preserves missing process cost without review rounds
+ok - sanctioned PR merge stamps forge time, merged outcome, and structured pipeline cost
+ok - sanctioned PR merge captures the CI run ledger read-only from the forge at the receipt
+ok - incomplete authoritative rerun does not inherit older settled process cost
+ok - selected-run read errors do not inherit prior process cost
+ok - sanctioned merge enriches a prior raw row after volatile task metadata is gone
+ok - delete-and-rebuild replays process cost without the mutable pipeline database
+ok - PR #74 real lifecycle values survive replay without the mutable pipeline database
+ok - reused task identity does not inherit prior launch process cost
+ok - sanctioned local landing stamps its completion time
+ok - local landing retry preserves completed receipt time
+ok - reused local task rotates completed receipt history
+# all fm-effort-lifecycle tests passed
+rm: cannot remove '/tmp/fm-effort-lifecycle.RVglzN/home/data': Directory not empty
