@@ -33,6 +33,11 @@ Snapshot capture then follows the append-and-enqueue lifecycle contract in [`eff
 Legacy snapshots remain readable without being rewritten or backfilled.
 
 Usage queries are best effort and bounded by `FM_TASK_USAGE_TIMEOUT` (default 60 seconds).
+The full codeburn session scan is shared host-wide through `bin/fm-codeburn-sessions.mjs`: at most one scan runs at a time, and concurrent reads wait for and reuse its result instead of starting their own.
+A live read reuses a shared scan started within `FM_CODEBURN_CACHE_TTL` seconds (default 60), while a snapshot always measures a scan started after its request.
+When a reused scan lacks a row for an owned session whose file changed after that scan started, the read waits once for a scan started after its request.
+No read accepts a scan older than the task's saved snapshot, so reported totals never move backward.
+A read that cannot obtain a qualifying scan within its timeout fails rather than starting another scan.
 Full-history session queries can exceed the former 15-second limit on large stores, so final capture allows a longer bounded wait.
 The fleet snapshot uses its shorter `FM_FLEET_USAGE_TIMEOUT` and may serve an existing reading marked `stale:true` when a fresh reading is unavailable.
 Cleanup removes the volatile usage cache while preserving the durable snapshot.

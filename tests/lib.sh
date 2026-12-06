@@ -117,6 +117,15 @@ trap fm_test_cleanup EXIT
 trap 'fm_test_cleanup; exit 130' INT
 trap 'fm_test_cleanup; exit 143' TERM
 
+# Usage reads in this suite run stub codeburn binaries, so they must never share
+# the host-wide scan cache or its lock (bin/fm-codeburn-sessions.mjs), and each
+# read scans fresh unless a test opts into reuse with FM_CODEBURN_CACHE_TTL.
+if [ -z "${FM_CODEBURN_CACHE_DIR:-}" ]; then
+  FM_CODEBURN_CACHE_DIR=$(fm_test_tmproot fm-codeburn-cache) || return 1
+  export FM_CODEBURN_CACHE_DIR
+fi
+export FM_CODEBURN_CACHE_TTL=${FM_CODEBURN_CACHE_TTL:-0}
+
 # fm_test_reap_orphans: best-effort sweep for fixture roots left behind by a
 # prior run that was killed hard enough to skip the traps above (e.g. a
 # SIGKILL timeout). Only removes directories carrying the .fm-test-fixture
