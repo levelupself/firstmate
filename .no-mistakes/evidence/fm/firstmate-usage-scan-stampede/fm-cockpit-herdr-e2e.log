@@ -1,0 +1,46 @@
+COCKPIT: this screen is about to change - adding the fleet banner above the supervisor at 28% of the frame (stacked, fleet-first), one pane per group: waiting | ready | in-flight,blocked.
+COCKPIT: fleet band shares: waiting 16.00% (weight 0 from automatic rows); ready 68.00% (weight 2 from automatic rows); in-flight,blocked 16.00% (weight 0 from automatic rows); fixed until the region is rebuilt.
+COCKPIT: layout read from built-in defaults and arrangement from built-in defaults; no existing pane is closed, replaced, or re-split. Edit /tmp/fm-cockpit-e2e.uMxzkG/home/config/cockpit-layout to choose another direction, order, or ratio, and /tmp/fm-cockpit-e2e.uMxzkG/home/config/cockpit-sections to choose which sections share a pane and optional @weight overrides.
+ok - real Herdr fm-spawn keeps the viewport occupant and gives later spawns their own labelled tab and pane
+ok - real Herdr placement swaps the viewport occupant and keeps the displaced worker reachable
+ok - real Herdr viewport holds exactly one agent at a stable width with three placed
+ok - real Herdr cockpit panel renders the navigator, pinned head, and viewport
+ok - a real dispatch records its in-flight transition and clears the ready pane on its own redraw
+ok - real Herdr restart re-adopts the recorded frame without rebuilding it
+tests/fm-cockpit-herdr-e2e.test.sh: line 440: /proc/427799/cmdline: No such file or directory
+tests/fm-cockpit-herdr-e2e.test.sh: line 440: /proc/427801/cmdline: No such file or directory
+ok - an ambient-only relaunch stays running but is refused without exact process ownership
+ok - pre-fix stripped identity degrades while cockpit status reports live
+ok - current stripped identity is permanent and never reports a live fleet frame
+tests/fm-cockpit-herdr-e2e.test.sh: line 440: /proc/434285/cmdline: No such file or directory
+ok - on real Herdr a half-supplied identity stops exactly its own two panes and names why
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  4 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: reaping leaked worktree process(es) for cockpit-one: 402165
+teardown: force-killing leaked worktree process(es) for cockpit-one: 402165
+fm-task-usage: unsupported session store in /tmp/fm-cockpit-e2e.uMxzkG/home/data/cockpit-one/sessions/launches.jsonl:1: sh
+teardown: warning: could not snapshot codeburn usage for cockpit-one
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for cockpit-two: 405336
+teardown: force-killing leaked worktree process(es) for cockpit-two: 405336
+fm-task-usage: unsupported session store in /tmp/fm-cockpit-e2e.uMxzkG/home/data/cockpit-two/sessions/launches.jsonl:1: sh
+teardown: warning: could not snapshot codeburn usage for cockpit-two
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for cockpit-three: 410714
+teardown: force-killing leaked worktree process(es) for cockpit-three: 410714
+fm-task-usage: unsupported session store in /tmp/fm-cockpit-e2e.uMxzkG/home/data/cockpit-three/sessions/launches.jsonl:1: sh
+teardown: warning: could not snapshot codeburn usage for cockpit-three
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for readyflip: 420407
+teardown: force-killing leaked worktree process(es) for readyflip: 420407
+fm-task-usage: unsupported session store in /tmp/fm-cockpit-e2e.uMxzkG/home/data/readyflip/sessions/launches.jsonl:1: sh
+teardown: warning: could not snapshot codeburn usage for readyflip
+ok - real Herdr cockpit lab leaves the default fleet byte-identical

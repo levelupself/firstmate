@@ -11,21 +11,21 @@ ok - failed ignored listing refuses measurement, reporting, and forced teardown
 ok - measurement and reports preserve literal Git and child paths without following symlinks
 ok - forced retirement gates direct and nested descendants and preserves records on refusal
 ok - local-only worktree with HEAD on a fork remote is torn down (fix holds)
-fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/tasks-axi-reminder/data/task-x1
+fm-task-usage: cannot read /tmp/fm-teardown-tests.oBeCdR/tasks-axi-reminder/data/task-x1
 teardown: warning: could not snapshot codeburn usage for task-x1
 ok - teardown preserves an open PR as poll-owned in-flight work
-fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/no-backlog-present/data/task-x1
+fm-task-usage: cannot read /tmp/fm-teardown-tests.oBeCdR/no-backlog-present/data/task-x1
 teardown: warning: could not snapshot codeburn usage for task-x1
 ok - teardown reports and proceeds when the home has no backlog
 ok - teardown refuses a missing row that no landed evidence backs
-fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/pruned-record-landed/data/task-x1
+fm-task-usage: cannot read /tmp/fm-teardown-tests.oBeCdR/pruned-record-landed/data/task-x1
 teardown: warning: could not snapshot codeburn usage for task-x1
 ok - a finished task whose record retention pruned is cleaned up without hand recovery
 ok - unlanded work still refuses cleanup after retention prunes its record
 ok - pruned open PR retains its worktree and merge poll despite remote reachability
 ok - stale launch-bound receipt cannot authorize pushed work after retention
 ok - pruned record requires proof covering the pushed parent of a replayed patch
-fm-task-usage: cannot read /tmp/fm-teardown-tests.NQiq3y/tasks-axi-manual-optout/data/task-x1
+fm-task-usage: cannot read /tmp/fm-teardown-tests.oBeCdR/tasks-axi-manual-optout/data/task-x1
 teardown: warning: could not snapshot codeburn usage for task-x1
 ok - teardown honors config/backlog-backend=manual even when tasks-axi is compatible
 ok - manual cleanup refuses an existing backlog without its task row
@@ -107,3 +107,11 @@ ok - a merged early-torn-down record refuses when the pool inventory cannot vouc
 ok - a pruned-row retirement of a merged early-torn-down record never judges the copy another task now holds
 ok - a merged early-torn-down record refuses by name when the pool reports its returned copy in use
 ok - a merged early-torn-down record still returns a copy that is still on its own branch
+ok - a record stamped teardown_at= whose return failed retries the return on rerun
+ok - a live task's detached copy the pool reports in use is still torn down on the ordinary path
+ok - a rerun after a failure past the return retries the return and closes this task's own endpoint
+ok - an early-torn-down record reruns under its open PR and keeps a valid armed merge poll
+ok - an unreadable allocation ledger refuses cleanup rather than reading the copy as free
+ok - a live record whose ledger holder is another task refuses by name, even under --force
+ok - a copy checked out on another task's branch refuses the reset by name, even under --force
+ok - a copy another live record binds refuses the reset naming that task

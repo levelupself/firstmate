@@ -24,8 +24,8 @@ ok - fleet view fits the terminal height and discloses truncation
 ok - fleet view renders the prioritized default, section groups, and each standalone section
 ok - fleet view buckets every task by reconciled state
 ok - fleet view degrades an unreadable task row to unknown
-fm-backend: endpoint target metadata exceeds 4096 bytes: /tmp/fm-fleet-snapshot.00Gc4h/oversized/state/large-status.meta
-fm-backend: endpoint target metadata exceeds 4096 bytes: /tmp/fm-fleet-snapshot.00Gc4h/oversized/state/large-status.meta
+fm-backend: endpoint target metadata exceeds 4096 bytes: /tmp/fm-fleet-snapshot.zyzIL1/oversized/state/large-status.meta
+fm-backend: endpoint target metadata exceeds 4096 bytes: /tmp/fm-fleet-snapshot.zyzIL1/oversized/state/large-status.meta
 ok - oversized backlog and status payloads stream through snapshot, fleet view, and bearings
 ok - snapshot, fleet view, and bearings leave data/ and state/ byte-for-byte and metadata-identical
 ok - watch mode redraws in a narrow pane and exits cleanly on Ctrl-C

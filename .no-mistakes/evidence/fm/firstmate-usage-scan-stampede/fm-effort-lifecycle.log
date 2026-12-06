@@ -16,4 +16,3 @@ ok - sanctioned local landing stamps its completion time
 ok - local landing retry preserves completed receipt time
 ok - reused local task rotates completed receipt history
 # all fm-effort-lifecycle tests passed
-rm: cannot remove '/tmp/fm-effort-lifecycle.RVglzN/home/data': Directory not empty

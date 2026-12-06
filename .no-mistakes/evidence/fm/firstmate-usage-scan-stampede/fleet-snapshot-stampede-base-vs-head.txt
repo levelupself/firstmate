@@ -1,0 +1,8 @@
+[BASE] fleet-snapshot exit=0 elapsed=3.276470616s
+[BASE] full codeburn scans: 9; peak concurrent scans: 9
+[BASE] per-task usage: [{"id":"task1","status":null,"schema":"fm-task-usage.v3","cost":1,"stale":null},{"id":"task2","status":null,"schema":"fm-task-usage.v3","cost":2,"stale":null},{"id":"task3","status":null,"schema":"fm-task-usage.v3","cost":3,"stale":null},{"id":"task4","status":null,"schema":"fm-task-usage.v3","cost":4,"stale":null},{"id":"task5","status":null,"schema":"fm-task-usage.v3","cost":5,"stale":null},{"id":"task6","status":null,"schema":"fm-task-usage.v3","cost":6,"stale":null},{"id":"task7","status":null,"schema":"fm-task-usage.v3","cost":7,"stale":null},{"id":"task8","status":null,"schema":"fm-task-usage.v3","cost":8,"stale":null},{"id":"task9","status":null,"schema":"fm-task-usage.v3","cost":9,"stale":null}]
+[BASE] second pass within 60s: full scans: 9
+[HEAD] fleet-snapshot exit=0 elapsed=3.392572073s
+[HEAD] full codeburn scans: 1; peak concurrent scans: 1
+[HEAD] per-task usage: [{"id":"task1","status":null,"schema":"fm-task-usage.v3","cost":1,"stale":null},{"id":"task2","status":null,"schema":"fm-task-usage.v3","cost":2,"stale":null},{"id":"task3","status":null,"schema":"fm-task-usage.v3","cost":3,"stale":null},{"id":"task4","status":null,"schema":"fm-task-usage.v3","cost":4,"stale":null},{"id":"task5","status":null,"schema":"fm-task-usage.v3","cost":5,"stale":null},{"id":"task6","status":null,"schema":"fm-task-usage.v3","cost":6,"stale":null},{"id":"task7","status":null,"schema":"fm-task-usage.v3","cost":7,"stale":null},{"id":"task8","status":null,"schema":"fm-task-usage.v3","cost":8,"stale":null},{"id":"task9","status":null,"schema":"fm-task-usage.v3","cost":9,"stale":null}]
+[HEAD] second pass within 60s: full scans: 0

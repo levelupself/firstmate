@@ -1,0 +1,13 @@
+# real codeburn 0.9.24 (logged via pass-through wrapper) in isolated HOME, 3 tasks
+## fleet-snapshot --json
+{"id":"r1","schema":null,"cost_usd":0,"input":0,"stale":null}
+{"id":"r2","schema":null,"cost_usd":0,"input":0,"stale":null}
+{"id":"r3","schema":null,"cost_usd":0,"input":0,"stale":null}
+full scans: 1
+## second fleet pass within TTL
+full scans: 1
+## teardown snapshot r2 (fresh scan) then a live read
+fm-task-usage: codeburn rows unavailable for session 0199a000-0000-7000-8000-000000000002 from /tmp/fm-realcb.3zPE/codex/sessions/2026/09/13/0199a000-0000-7000-8000-000000000002.jsonl
+jq: error: Could not open file /tmp/fm-realcb.3zPE/h/data/r2/usage.json: No such file or directory
+fm-task-usage: codeburn rows unavailable for session 0199a000-0000-7000-8000-000000000002 from /tmp/fm-realcb.3zPE/codex/sessions/2026/09/13/0199a000-0000-7000-8000-000000000002.jsonl
+full scans: 2

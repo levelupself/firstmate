@@ -6,7 +6,7 @@ ok - second task reports only its own spend
 ok - same-runtime relaunch includes both incarnations
 2026-09-13T00:00:00Z
 ok - runtime switch retains whole spend and structural Claude descendants
-(node:1261733) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(node:103941) ExperimentalWarning: SQLite is an experimental feature and might change at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
 ok - precise task cost survives the effort-store join with unknown mixed-model amounts
 ok - unmeasured task has no inferred backfill

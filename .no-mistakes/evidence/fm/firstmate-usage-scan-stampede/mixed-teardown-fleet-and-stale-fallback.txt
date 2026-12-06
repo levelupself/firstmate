@@ -1,0 +1,15 @@
+--- 1) warm fleet pass (populates state/usage-cache)
+[{"id":"task1","cost":1,"stale":null},{"id":"task2","cost":2,"stale":null},{"id":"task3","cost":3,"stale":null},{"id":"task4","cost":4,"stale":null},{"id":"task5","cost":5,"stale":null},{"id":"task6","cost":6,"stale":null}]
+--- 2) spend doubles; 3 teardown snapshots (task4-6) + a fleet pass all at once
+scans=1 peak_concurrent=1
+task4 usage.json cost=8 
+task5 usage.json cost=10 
+task6 usage.json cost=12 
+fleet: [{"id":"task1","cost":1,"stale":null},{"id":"task2","cost":2,"stale":null},{"id":"task3","cost":3,"stale":null},{"id":"task4","cost":4,"stale":null},{"id":"task5","cost":5,"stale":null},{"id":"task6","cost":6,"stale":null}]
+--- 3) a long scan holds the host lock (12s); fleet pass with FM_FLEET_USAGE_TIMEOUT=2
+fleet pass took 3s; scans started during it: 1
+fleet: [{"id":"task1","cost":2,"stale":null,"status":null},{"id":"task2","cost":4,"stale":null,"status":null},{"id":"task3","cost":6,"stale":null,"status":null},{"id":"task4","cost":0,"stale":null,"status":"unavailable"},{"id":"task5","cost":0,"stale":null,"status":"unavailable"},{"id":"task6","cost":0,"stale":null,"status":"unavailable"}]
+after the long snapshot: task1 usage.json cost=3; total scans=1
+--- 4) live read after task1 snapshot never regresses below it
+fm-task-usage: measured cost_usd decreased since /tmp/fm-mixed.cFpi/home/data/task1/usage.json
+scans now=2
