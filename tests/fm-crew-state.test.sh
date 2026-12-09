@@ -148,6 +148,42 @@ make_no_timeout_toolbin() {  # <dir> -> echoes toolbin path
 
 # Run the helper for one case dir. FM_FAKE_* env (run output, busy flag) are read
 # from the caller's environment by the fakes above.
+# A fake `no-mistakes` that hangs until fm-crew-state's timeout bound kills it.
+# It blocks instead of spinning a core, and expires on its own after
+# FM_FAKE_NM_HANG_SECS: the bound runs it in a separate process group, so an
+# aborted helper would otherwise orphan it for good. It records its PID
+# (FM_FAKE_NM_PIDS) for the leak check and marks <pids-file>.expired when it
+# expires rather than being killed.
+write_hanging_nm() {  # <fakebin>
+  cat > "$1/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_FAKE_NM_CALLS:-/dev/null}"
+printf '%s\n' "$$" >> "${FM_FAKE_NM_PIDS:-/dev/null}"
+read -r -t "${FM_FAKE_NM_HANG_SECS:-5}" <> <(:)
+[ -z "${FM_FAKE_NM_PIDS:-}" ] || : > "$FM_FAKE_NM_PIDS.expired"
+SH
+  chmod +x "$1/no-mistakes"
+}
+
+# Fail if any fake recorded in <pids-file> is still alive after <secs>; a
+# survivor is reaped by its recorded PID so a failing run never leaks it.
+assert_no_fake_survives() {  # <pids-file> <secs> <label>
+  local pids_file=$1 secs=$2 label=$3 pid tries survivors=
+  [ -s "$pids_file" ] || fail "$label: fake no-mistakes never recorded a PID"
+  while IFS= read -r pid; do
+    tries=$((secs * 10))
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -gt 0 ]; do
+      sleep 0.1
+      tries=$((tries - 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+      survivors="$survivors $pid"
+    fi
+  done < "$pids_file"
+  [ -z "$survivors" ] || fail "$label: fake no-mistakes outlived the test (pid$survivors)"
+}
+
 run_crew_state() {  # <case-dir> <id>
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" "$CREW_STATE" "$2"
 }
@@ -1300,18 +1336,13 @@ test_dead_window_still_reports_active_run_step() {
 
 test_no_timeout_uses_perl_bound() {
   reset_fakes
-  local d toolbin out start elapsed calls_file calls
+  local d toolbin out start elapsed calls_file calls pids_file
   d=$(new_case no-timeout)
   make_repo_on_branch "$d/wt" fm/feat-timeout
   make_fakebin "$d" >/dev/null
   calls_file="$d/no-mistakes.calls"
   : > "$calls_file"
-  cat > "$d/fakebin/no-mistakes" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "${FM_FAKE_NM_CALLS:-/dev/null}"
-while :; do :; done
-SH
-  chmod +x "$d/fakebin/no-mistakes"
+  write_hanging_nm "$d/fakebin"
   toolbin=$(make_no_timeout_toolbin "$d")
   fm_write_meta "$d/state/feat-timeout.meta" "window=fm:fm-feat-timeout" "worktree=$d/wt" "kind=ship" \
     "harness=claude"
@@ -1320,14 +1351,50 @@ SH
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" feat-timeout busy --gen "$gen" \
     --source claude-hook --event user-prompt-submit
   start=$SECONDS
-  out=$(FM_FAKE_NM_CALLS="$calls_file" PATH="$d/fakebin:$toolbin" FM_STATE_OVERRIDE="$d/state" FM_CREW_STATE_NM_TIMEOUT=1 "$CREW_STATE" feat-timeout)
+  pids_file="$d/no-mistakes.pids"
+  : > "$pids_file"
+  out=$(FM_FAKE_NM_CALLS="$calls_file" FM_FAKE_NM_PIDS="$pids_file" FM_FAKE_NM_HANG_SECS=4 \
+    PATH="$d/fakebin:$toolbin" FM_STATE_OVERRIDE="$d/state" FM_CREW_STATE_NM_TIMEOUT=1 "$CREW_STATE" feat-timeout)
   elapsed=$((SECONDS - start))
+  assert_no_fake_survives "$pids_file" 2 "bounded no-mistakes call"
+  [ ! -e "$pids_file.expired" ] || fail "fake no-mistakes self-expired instead of being killed by the bound"
   assert_contains "$out" "state: working" "timed-out no-mistakes falls back to pane"
   assert_contains "$out" "source: pane" "timed-out no-mistakes -> pane source"
   [ "$elapsed" -lt 5 ] || fail "perl timeout did not bound no-mistakes calls (elapsed ${elapsed}s)"
   calls=$(awk 'END { print NR + 0 }' "$calls_file" 2>/dev/null || echo 0)
   [ "$calls" -eq 1 ] || fail "empty no-mistakes status triggered extra lookups ($calls calls)"
   pass "no timeout command uses perl bound"
+}
+
+# A helper killed mid-lookup (a suite timeout, an interrupted run) takes the
+# timeout bound down with it, while the fake sits in the bound's own process
+# group out of the killer's reach. The fake must still exit on its own.
+test_aborted_lookup_does_not_orphan_fake() {
+  reset_fakes
+  local d toolbin pids_file setsid_bin pid pgid tries
+  setsid_bin=$(command -v setsid) || { pass "aborted lookup (skipped: no setsid)"; return; }
+  d=$(new_case no-timeout-abort)
+  make_repo_on_branch "$d/wt" fm/feat-abort
+  make_fakebin "$d" >/dev/null
+  write_hanging_nm "$d/fakebin"
+  toolbin=$(make_no_timeout_toolbin "$d")
+  fm_write_meta "$d/state/feat-abort.meta" "window=fm:fm-feat-abort" "worktree=$d/wt" "kind=ship" \
+    "harness=claude"
+  pids_file="$d/no-mistakes.pids"
+  : > "$pids_file"
+  FM_FAKE_NM_PIDS="$pids_file" FM_FAKE_NM_HANG_SECS=2 PATH="$d/fakebin:$toolbin" \
+    FM_STATE_OVERRIDE="$d/state" FM_CREW_STATE_NM_TIMEOUT=30 \
+    "$setsid_bin" "$CREW_STATE" feat-abort >/dev/null 2>&1 &
+  pid=$!
+  tries=50
+  while [ ! -s "$pids_file" ] && [ "$tries" -gt 0 ]; do sleep 0.1; tries=$((tries - 1)); done
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  if [ "$pgid" = "$pid" ]; then kill -KILL -- "-$pid" 2>/dev/null || true
+  else kill -KILL "$pid" 2>/dev/null || true; fi
+  wait "$pid" 2>/dev/null || true
+  [ "$pgid" = "$pid" ] || fail "aborted lookup: helper did not lead its own process group"
+  assert_no_fake_survives "$pids_file" 4 "aborted lookup"
+  pass "aborted lookup does not orphan the fake no-mistakes"
 }
 
 # (i) kind=scout skips the run lookup entirely (its deliverable is a report).
@@ -1736,6 +1803,7 @@ test_dead_window_ignores_stale_status_log
 test_dead_window_still_reports_terminal_run_step
 test_dead_window_still_reports_active_run_step
 test_no_timeout_uses_perl_bound
+test_aborted_lookup_does_not_orphan_fake
 test_scout_skips_run_lookup
 test_torn_down_worktree
 test_missing_meta
