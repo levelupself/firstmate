@@ -68,7 +68,7 @@ make_case() {  # <name> <id> [map|nomap]
 }
 
 read_case() {
-  IFS='|' read -r CASE_DIR HOME_DIR PROJ_DIR WT_DIR FAKEBIN_DIR SENDLOG <<EOF
+  IFS='|' read -r _ HOME_DIR PROJ_DIR WT_DIR FAKEBIN_DIR SENDLOG <<EOF
 $1
 EOF
 }
