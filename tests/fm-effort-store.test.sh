@@ -1766,3 +1766,47 @@ if(rows.length!==1 || rows[0].skill!=='forward-demo') process.exit(1)
 db.close()
 NODE
 pass 'normal asynchronous skill capture honors the persisted forward cutoff'
+
+# A rename walk that exceeds its timeout is recorded once as unavailable and is
+# not repeated by later incremental ingests, and no git spawn runs per task commit.
+WALK_HOME="$ROOTDIR/git-walk-home"
+WALK_BIN="$ROOTDIR/git-walk-bin"
+mkdir -p "$WALK_HOME/data" "$WALK_HOME/state" "$WALK_HOME/codex/sessions" "$WALK_HOME/claude/projects" "$WALK_BIN"
+printf '# schema=firstmate-effort-attribution-v2\ntask\tworktree\tharness\tmodel\teffort\tkind\tproject\tstarted_at\tended_at\n' > "$WALK_HOME/data/cost-attribution.tsv"
+for task in 901-introduce-memory 902-extend-memory 905-modify-memory; do
+  printf '%s\t%s\tcodex\tdefault\thigh\tship\t%s\t2026-01-01T00:00:00Z\t2026-01-01T01:00:00Z\n' "$task" "$WT_B" "$PROJECT" >> "$WALK_HOME/data/cost-attribution.tsv"
+done
+REAL_GIT=$(command -v git)
+cat > "$WALK_BIN/git" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WALK_HOME/git-calls.log"
+case " \$* " in
+  *" log --follow "*" -- src/engine/Memory.ts "*) exec sleep 5 ;;
+esac
+exec "$REAL_GIT" "\$@"
+SH
+chmod +x "$WALK_BIN/git"
+walk_store() {
+  FM_HOME="$WALK_HOME" CODEX_HOME="$WALK_HOME/codex" CLAUDE_CONFIG_DIR="$WALK_HOME/claude" \
+    FM_EFFORT_STORE_GIT_TIMEOUT_MS=500 PATH="$WALK_BIN:$PATH" "$STORE" "$@"
+}
+walk_query() {
+  node "$QUERY" "$WALK_HOME/data/effort-store.sqlite" "$1"
+}
+walk_store rebuild --no-import-graph >/dev/null || fail 'rebuild with a slow rename walk failed'
+grep -q -- '--follow.* -- src/engine/Memory.ts' "$WALK_HOME/git-calls.log" \
+  || fail 'the fixture never attempted the slow rename walk'
+TIMED_OUT=$(walk_query "SELECT task_id, kind FROM ingest_issue WHERE kind = 'durability-walk-timeout' ORDER BY task_id")
+[ "$TIMED_OUT" = '902-extend-memory|durability-walk-timeout
+905-modify-memory|durability-walk-timeout' ] \
+  || fail "a timed-out rename walk must be recorded as an ingest issue, got: $TIMED_OUT"
+! grep -q '^-C [^ ]* merge-base ' "$WALK_HOME/git-calls.log" \
+  || fail 'ingestion must not spawn a merge-base per task commit'
+: > "$WALK_HOME/git-calls.log"
+walk_store enqueue --no-import-graph || fail 'incremental enqueue failed'
+walk_store report --sync --no-import-graph >/dev/null || fail 'incremental ingest failed'
+grep -q -- ' --follow ' "$WALK_HOME/git-calls.log" \
+  && fail 'an incremental ingest repeated a rename walk that already timed out'
+[ "$(walk_query "SELECT count(*) FROM ingest_issue WHERE kind = 'durability-walk-timeout'")" = 2 ] \
+  || fail 'the cached timeout must still be reported as missing durability evidence'
+pass 'a timed-out rename walk is recorded once and incremental ingestion does not repeat it'

@@ -183,10 +183,36 @@ function foldRecord(record, options, inventory, projectRoots, cutoff) {
       file:undefined,call_id:undefined,whole:undefined}
   })
 }
+// state/effort-skill-scan.json is a disposable ingestion accelerator: per
+// transcript, the size and mtime last folded, so an incremental ingest parses
+// only transcripts that changed. Deleting it costs one full re-parse; --rescan
+// neither reads nor writes it.
+const SCAN_SCHEMA = 'fm-effort-skill-scan.v1'
+function version(file) {
+  try { const s = fs.statSync(file); return {size:s.size, mtime_ms:s.mtimeMs} } catch { return null }
+}
+function scanCache(options, rescan) {
+  const file = path.join(options.stateDir,'effort-skill-scan.json')
+  const prior = rescan ? null : json(file)
+  return {file, rescan, changed:false, next:new Map(),
+    prior:new Map(prior?.schema === SCAN_SCHEMA ? Object.entries(prior.files || {}) : [])}
+}
+// A transcript is skipped only when it is byte-for-byte the version folded into
+// this task's launch under this cutoff, and any events it yielded are still in
+// the retained snapshot.
+function unchanged(cache, file, seen, key, retained) {
+  const old = cache.prior.get(file)
+  if (cache.rescan || !seen || !old || old.task !== key.task || old.launch_at !== key.launch_at || old.cutoff !== key.cutoff) return false
+  if (old.size !== seen.size || old.mtime_ms !== seen.mtime_ms || (old.events > 0 && !retained)) return false
+  cache.next.set(file, old)
+  return true
+}
 export function captureSkills(options, tasks, rescan = false) {
   const marker = path.join(options.dataDir,'skill-capture.json')
   let enabled = json(marker)?.enabled_at
   if (!rescan && !enabled) { enabled = new Date().toISOString(); save(marker,{enabled_at:enabled}) }
+  const cache = scanCache(options, rescan)
+  const cutoff = rescan ? null : enabled
   const projects = [...new Set(tasks.flatMap(t=>{
     const ledger = (read(path.join(options.dataDir,t.taskId,'sessions','launches.jsonl')) || '').split('\n').map(line=>{try{return JSON.parse(line)}catch{return null}}).filter(Boolean)
     const meta = read(path.join(options.stateDir,`${t.taskId}.meta`)) || ''
@@ -194,38 +220,53 @@ export function captureSkills(options, tasks, rescan = false) {
   }))]
   const inventory = skillInventory(options,projects)
   const bound = new Set()
+  const scans = new Map()
   for (const task of tasks) {
     let records = []
-    try { records = sessionIndex(task.taskId) } catch { /* Unavailable logs leave prior evidence intact. */ }
+    try { records = sessionIndex(task.taskId, scans) } catch { /* Unavailable logs leave prior evidence intact. */ }
     for (const r of records) bound.add(r.file)
     const ledger = (read(path.join(options.dataDir,task.taskId,'sessions','launches.jsonl')) || '').split('\n').map(line=>{try{return JSON.parse(line)}catch{return null}}).filter(Boolean)
     const main = records.filter(r=>r.provider !== 'claude' || path.basename(r.file,'.jsonl') === r.stamp).map(r=>({...r,cwd:ledger.find(l=>l.stamp===r.stamp)?.worktree || options.homeDir}))
-    captureTask(task.taskId, main, null, options, inventory, projects, rescan ? null : enabled)
+    captureTask(task.taskId, main, null, options, inventory, projects, cutoff, cache)
   }
   const stores = [ ['codex',path.join(process.env.CODEX_HOME || path.join(os.homedir(),'.codex'),'sessions')],
     ['claude',path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(),'.claude'),'projects')] ]
   for (const [provider,store] of stores) for (const file of files(store,'.jsonl')) {
     if (bound.has(file)) continue
-    if (!rescan) { try { if(fs.statSync(file).mtimeMs < Date.parse(enabled)) continue } catch { continue } }
+    const seen = version(file)
+    if (!rescan && (!seen || seen.mtime_ms < Date.parse(enabled))) continue
+    // An unchanged transcript that is not a primary session stays skipped.
+    if (unchanged(cache, file, seen, {task:null, launch_at:null, cutoff}, true)) continue
     const meta = header(file,provider)
-    if (!meta || meta.sidechain || !meta.id || path.resolve(meta.cwd || '/') !== path.resolve(options.homeDir)) continue
-    const date = (meta.timestamp || '').slice(0,10)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+    const date = (meta?.timestamp || '').slice(0,10)
+    if (!meta || meta.sidechain || !meta.id || path.resolve(meta.cwd || '/') !== path.resolve(options.homeDir) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      if (seen) { cache.next.set(file,{task:null, launch_at:null, cutoff, ...seen, events:0}); cache.changed = true }
+      continue
+    }
     const id = `fm-session-${date}-${provider}-${crypto.createHash('sha256').update(meta.id).digest('hex').slice(0,16)}`
-    captureTask(id,[{provider,id:meta.id,file,cwd:meta.cwd}],{kind:'primary-session',started_at:meta.timestamp},options,inventory,projects,rescan ? null : enabled)
+    captureTask(id,[{provider,id:meta.id,file,cwd:meta.cwd}],{kind:'primary-session',started_at:meta.timestamp},options,inventory,projects,cutoff,cache)
+  }
+  if (!rescan && (cache.changed || cache.next.size !== cache.prior.size)) {
+    save(cache.file,{schema:SCAN_SCHEMA, files:Object.fromEntries([...cache.next].sort(([a],[b])=>a.localeCompare(b)))})
   }
 }
-function captureTask(id, records, identity, options, inventory, projects, cutoff) {
+function captureTask(id, records, identity, options, inventory, projects, cutoff, cache) {
   const file = path.join(options.dataDir,id,'skill-usage.json')
   const launchAt = json(path.join(options.dataDir,id,'sessions','identity.json'))?.spawned_at || identity?.started_at || null
   const prior = json(file)
   const previous = prior?.spawned_at === launchAt ? prior : null
-  const events = new Map((previous?.schema === SNAPSHOT_SCHEMA ? previous.events : []).map(e=>[`${e.session_id}\0${e.log_offset}`,e]))
+  const retained = previous?.schema === SNAPSHOT_SCHEMA
+  const events = new Map((retained ? previous.events : []).map(e=>[`${e.session_id}\0${e.log_offset}`,e]))
+  const key = {task:id, launch_at:launchAt, cutoff}
   let available = false
   for (const record of records) {
+    // Stat before reading, so a transcript that grows mid-parse is read again.
+    const seen = version(record.file)
+    if (unchanged(cache, record.file, seen, key, retained)) continue
     const rows = foldRecord(record,options,inventory,projects,cutoff)
     if (rows === null) continue
     available = true
+    if (seen) { cache.next.set(record.file,{...key, ...seen, events:rows.length}); cache.changed = true }
     for (const e of rows) {
       const key = `${e.session_id}\0${e.log_offset}`, old = events.get(key)
       events.set(key,old ? {...e,scope:e.scope_resolved ? e.scope : old.scope,scope_resolved:e.scope_resolved || old.scope_resolved,skill_sha:e.skill_sha || old.skill_sha,followed_by_use:e.followed_by_use === true || old.followed_by_use === true ? true : e.followed_by_use} : e)

@@ -182,12 +182,17 @@ function readMetaWithRequiredFields(file, requiredFields) {
 }
 
 // Immutable commit inventories include numstat, statuses, and rename-following
-// history anchored at that commit. Cache only successful reads, scoped by repo
-// and commit; changing refs still resolves ownership again on each ingestion.
+// history anchored at that commit. Cache successful reads, scoped by repo and
+// commit; changing refs still resolves ownership again on each ingestion. A
+// rename walk that exceeds its timeout is cached as timed out too, so one
+// pathological history costs one timeout per cache lifetime rather than one per
+// ingestion; rebuild clears the cache and retries it.
 let gitCacheRoot = null
 const gitCache = new Map()
 const gitMemo = new Map()
-function git(repo, args, {timeoutMs = 20000} = {}) {
+const GIT_TIMEOUT_MS = Number(process.env.FM_EFFORT_STORE_GIT_TIMEOUT_MS) || 20000
+const GIT_TIMED_OUT = Symbol('git-timed-out')
+function git(repo, args, {timeoutMs = GIT_TIMEOUT_MS, reportTimeout = false} = {}) {
   const memoKey = JSON.stringify([repo, args])
   if (gitMemo.has(memoKey)) return gitMemo.get(memoKey)
   const sha = args[0] === 'show' ? args.at(-1)
@@ -209,22 +214,25 @@ function git(repo, args, {timeoutMs = 20000} = {}) {
       gitCache.set(cacheFile, inventory)
     }
     if (typeof inventory.queries[query] === 'string') return inventory.queries[query]
+    if (reportTimeout && inventory.timeouts?.[query] === true) return GIT_TIMED_OUT
   }
   const result = spawnSync('git', ['-C', repo, ...args], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     timeout: timeoutMs,
   })
-  if (result.error || result.status !== 0) return null
-  gitMemo.set(memoKey, result.stdout)
+  const timedOut = reportTimeout && result.error?.code === 'ETIMEDOUT'
+  if (!timedOut && (result.error || result.status !== 0)) return null
+  if (!timedOut) gitMemo.set(memoKey, result.stdout)
   if (inventory) {
-    inventory.queries[query] = result.stdout
+    if (timedOut) inventory.timeouts = {...inventory.timeouts, [query]: true}
+    else inventory.queries[query] = result.stdout
     fs.mkdirSync(path.dirname(cacheFile), {recursive: true})
     const temporary = `${cacheFile}.${process.pid}.tmp`
     fs.writeFileSync(temporary, JSON.stringify(inventory), {mode: 0o600})
     fs.renameSync(temporary, cacheFile)
   }
-  return result.stdout
+  return timedOut ? GIT_TIMED_OUT : result.stdout
 }
 
 const PIPELINE_GATE_STEPS = new Set(['rebase', 'test', 'document', 'lint', 'ci'])
@@ -1426,10 +1434,10 @@ function collectGit(tasks, options, issues) {
         results.set(task.taskId, {status: 'missing', detail: 'no commits resolved for this task'})
         continue
       }
-      perTask.set(task.taskId, summarizeTaskGit(project, task, links, commits, defaultTip, graph))
+      perTask.set(task.taskId, summarizeTaskGit(project, task, links, commits, graph))
       results.set(task.taskId, perTask.get(task.taskId))
     }
-    durability.push(...computeDurability(project, perTask))
+    durability.push(...computeDurability(project, perTask, issues))
   }
 
   for (const task of tasks) {
@@ -1439,11 +1447,10 @@ function collectGit(tasks, options, issues) {
   return {results, durability}
 }
 
-function summarizeTaskGit(repo, task, links, commits, defaultTip, graph) {
+function summarizeTaskGit(repo, task, links, commits, graph) {
   const shas = sortedBy([...links.keys()], sha => sha)
   const files = new Map()
   let firstCommitAt = null
-  let mergedAt = null
   for (const sha of shas) {
     const commit = commits.get(sha)
     if (commit?.committed_at) {
@@ -1457,20 +1464,6 @@ function summarizeTaskGit(repo, task, links, commits, defaultTip, graph) {
       if (statuses.get(stat.path) === 'A') existing.introduced = true
       existing.shas.push(sha)
       files.set(stat.path, existing)
-    }
-  }
-
-  let landed = false
-  if (defaultTip) {
-    for (const sha of shas) {
-      const merged = git(repo, ['merge-base', '--is-ancestor', sha, defaultTip.sha])
-      // merge-base --is-ancestor communicates through its exit status, so a
-      // non-null return is the "yes" answer.
-      if (merged !== null) {
-        landed = true
-        const commit = commits.get(sha)
-        if (commit?.committed_at && (mergedAt === null || commit.committed_at > mergedAt)) mergedAt = commit.committed_at
-      }
     }
   }
 
@@ -1530,8 +1523,6 @@ function summarizeTaskGit(repo, task, links, commits, defaultTip, graph) {
       import_out_degree: importOut,
     },
     first_commit_at: firstCommitAt,
-    merged_at: mergedAt,
-    outcome: landed ? 'merged' : null,
     reverted,
     repo,
   }
@@ -1543,7 +1534,7 @@ function summarizeTaskGit(repo, task, links, commits, defaultTip, graph) {
 // certainly existed, so it maps that path back through every rename to the name
 // an earlier task knew. Walking this direction is what survives a rename: the
 // earlier task's path may not exist at HEAD at all.
-function computeDurability(repo, perTask) {
+function computeDurability(repo, perTask, issues) {
   const commitOwner = new Map()
   for (const [taskId, summary] of perTask) {
     for (const commit of summary.commits) {
@@ -1559,7 +1550,11 @@ function computeDurability(repo, perTask) {
       // so the path certainly exists at the walk's starting point.
       const anchor = file.shas.at(-1)
       if (!anchor) continue
-      const raw = git(repo, ['log', '--follow', '--format=%x1e%H%x1f%cI', '--name-status', '-M', anchor, '--', file.path])
+      const raw = git(repo, ['log', '--follow', '--format=%x1e%H%x1f%cI', '--name-status', '-M', anchor, '--', file.path], {reportTimeout: true})
+      if (raw === GIT_TIMED_OUT) {
+        issues.push({source: 'git', task_id: taskId, kind: 'durability-walk-timeout', detail: `${repo}: ${file.path} at ${anchor}`})
+        continue
+      }
       if (raw === null) continue
       let walkSha = null
       let walkAt = null

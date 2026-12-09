@@ -72,11 +72,14 @@
 # state/.effort-queue-<db hash>/ holds requests; .runner.lock guards its worker.
 # state/effort-git-cache/ holds disposable commit-keyed inventories and walks.
 # rebuild refreshes this cache; ordinary deferred ingestion reuses it.
+# state/effort-skill-scan.json holds disposable per-transcript fold versions;
+# deferred capture re-parses only transcripts changed since their last fold.
 # The worker log is state/.effort-queue-<db hash>/worker.log.
 #
 # Environment:
 #   FM_HOME                              selects the home whose data/ is used
 #   FM_NO_MISTAKES_STATE_DB_OVERRIDE     test/runtime override for pipeline data
+#   FM_EFFORT_STORE_GIT_TIMEOUT_MS       per git read timeout (default 20000)
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

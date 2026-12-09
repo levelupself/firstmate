@@ -113,7 +113,9 @@ function header(file, harness) {
   } catch(e) { throw new Error(`cannot read session identity ${file}: ${e.message}`) }
   finally { if(fd!==undefined) fs.closeSync(fd) }
 }
-export function index(id) {
+// scans: optional per-process store cache. A caller indexing many tasks passes
+// one Map so each store is walked and its headers read once, not once per task.
+export function index(id, scans=new Map()) {
   identity(id)
   const ledger=path.join(taskDir(id),'sessions','launches.jsonl')
   const launches=read(ledger).split('\n').filter(Boolean).map((line,i)=>{
@@ -131,7 +133,7 @@ export function index(id) {
   if(prior?.correlation?.attribution==='session-stamp') {
     for(const session of prior.correlation.session_records||[]) header(session.file,session.provider)
   }
-  const sessions=new Map(), scans=new Map()
+  const sessions=new Map()
   const add=(launch,id,file)=>{
     if(typeof id!=='string'||!id) throw new Error(`missing session id in ${file}`)
     const key=launch.harness+'\0'+id
@@ -140,15 +142,22 @@ export function index(id) {
   }
   for(const launch of launches) {
     const store=path.join(launch.store,launch.harness==='claude'?'projects':'sessions')
-    if(!scans.has(store)) scans.set(store,walk(store).map(file=>({file,
-      meta:launch.harness==='codex'?header(file,'codex'):null})))
-    let matched=false
-    const inventory=scans.get(store)
-    const counts=new Map()
-    for(const source of inventory) {
-      const id=launch.harness==='codex'?source.meta.id:path.basename(source.file,'.jsonl')
-      counts.set(id,(counts.get(id)||0)+1)
+    if(!scans.has(store)) {
+      // A failed scan is cached too, so a shared cache never retries the walk.
+      try {
+        const inventory=walk(store).map(file=>({file,meta:launch.harness==='codex'?header(file,'codex'):null}))
+        const counts=new Map()
+        for(const source of inventory) {
+          const id=launch.harness==='codex'?source.meta.id:path.basename(source.file,'.jsonl')
+          counts.set(id,(counts.get(id)||0)+1)
+        }
+        scans.set(store,{inventory,counts})
+      } catch(e) { scans.set(store,{error:e}) }
     }
+    const scan=scans.get(store)
+    if(scan.error) throw scan.error
+    const {inventory,counts}=scan
+    let matched=false
     for(const {file,meta} of inventory) {
       if(launch.harness==='codex') {
         if(meta?.originator!==launch.stamp||!contained(meta.cwd,launch.worktree)) continue

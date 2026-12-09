@@ -184,6 +184,7 @@ The row keeps both names: `introduced_path` is the name the earlier task knew, a
 
 Per-commit file inventories and anchored rename walks are cached by project and commit, so unchanged evidence does not repeat file-history walks during incremental ingestion.
 The cache is disposable: a missing or unreadable entry is regenerated, and explicit `rebuild` refreshes the full cache.
+A rename walk that exceeds its timeout is cached as timed out and recorded as a `durability-walk-timeout` ingest issue, leaving that path's durability rows missing; incremental ingestion does not repeat it, and `rebuild` retries it.
 The task-to-commit link remains durable raw evidence rather than cache-only knowledge.
 
 ## Structure and its limits
@@ -228,6 +229,7 @@ tests/fm-context-watch.test.sh
 The deferred ingestion worker captures skills; lifecycle capture only queues that work and never waits for transcript scanning or the derived-store lock.
 Each successful fold persists private evidence in `data/<task>/skill-usage.json`, preserving previously captured events if a log later disappears.
 Normal rebuild reads that evidence without reopening transcripts.
+Deferred capture walks each session store once per pass and re-parses only transcripts whose size or modification time changed since they were last folded; `state/effort-skill-scan.json` records those versions as a disposable accelerator that `--rescan` bypasses.
 The first deferred capture records its start time in `data/skill-capture.json` and captures only loads at or after that time.
 An explicit `rebuild --rescan` or `skills --rescan` re-derives evidence from retained, attributable logs, including older events; missing logs never produce fabricated historical rows.
 No worker statement that a skill was loaded or used is accepted as evidence.
