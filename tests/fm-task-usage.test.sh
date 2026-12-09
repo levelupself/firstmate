@@ -18,6 +18,7 @@ chmod +x "$FM_CODEBURN_BIN"
 for task in a b; do
   fm_write_meta "$FM_HOME/state/$task.meta" "worktree=$TMP_ROOT/pool" 'harness=codex' 'spawned_at=2026-09-13T00:00:00Z' 'kind=ship'
 done
+printf '%s\n' taxonomy_project=demo taxonomy_phase=engine taxonomy_area=render taxonomy_milestone=act1 >> "$FM_HOME/state/a.meta"
 SESSION="$ROOT/bin/fm-task-session.mjs"
 USAGE="$ROOT/bin/fm-task-usage.sh"
 node "$SESSION" init a 2026-09-13T00:00:00Z || fail 'initialize measured task identity'
@@ -43,6 +44,9 @@ pass 'second task reports only its own spend'
 cp "$FM_HOME/data/a/sessions/identity.json" "$TMP_ROOT/original-identity.json"
 cp "$FM_HOME/data/a/sessions/launches.jsonl" "$TMP_ROOT/original-launches.jsonl"
 "$USAGE" a --snapshot >/dev/null || exit 1
+node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1])).taxonomy;if(!t||t.project!=="demo"||t.phase!=="engine"||t.area!=="render"||t.milestone!=="act1")process.exit(1)' "$FM_HOME/data/a/usage.json" || fail 'snapshot carries the spawn-recorded taxonomy'
+node -e 'if("taxonomy" in JSON.parse(require("fs").readFileSync(process.argv[1])))process.exit(1)' <("$USAGE" b --json) || fail 'an unclassified task reports no taxonomy'
+pass 'snapshot carries the spawn-recorded taxonomy so it survives cleanup'
 cp "$FM_HOME/data/a/usage.json" "$TMP_ROOT/original-usage.json"
 node "$SESSION" init a 2026-09-14T00:00:00Z || fail 'repeat initialization preserves task identity'
 cmp "$FM_HOME/data/a/sessions/identity.json" "$TMP_ROOT/original-identity.json" || fail 'retry changed identity'

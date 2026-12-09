@@ -2,6 +2,7 @@
 // Session-stamped task totals. The shell entry point delegates here.
 // fm-task-usage.v3 retains task totals; mixed-session model totals may be null; correlation.attribution
 // is session-stamp and session_records names each measured local source and stamp.
+// Optional taxonomy {project, phase, area, milestone?} copies the meta's spawn-recorded taxonomy_* lines.
 // Usage: fm-task-usage.sh <id> [--json|--snapshot]
 // Every read joins codeburn session rows by provider/sessionId against exact
 // local stamps. No date, encoded project path, or ancestry decides ownership.
@@ -84,6 +85,8 @@ try {
       cost_usd:sum('cost_usd'),calls:sum('calls'),sessions:seen.size,spawned_at:meta.spawned_at,captured_at:captured.toISOString(),
       duration_seconds:Number.isFinite(started)?Math.max(0,Math.floor((captured.getTime()-started)/1000)):null,
       correlation:{attribution:'session-stamp',worktree:meta.worktree,session_records:owned}}
+    // Carry the spawn-recorded classification (fm-task-taxonomy.mjs) so it survives cleanup.
+    if(meta.taxonomy_project) u.taxonomy=Object.fromEntries(['project','phase','area','milestone'].filter(k=>meta['taxonomy_'+k]).map(k=>[k,meta['taxonomy_'+k]]))
     if(fs.existsSync(snapshot)) {
       const previous=json(snapshot)
       if(previous.correlation?.attribution==='session-stamp') {

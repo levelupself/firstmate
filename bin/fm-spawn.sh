@@ -349,6 +349,15 @@
 # one W3C traceparent= carrier, the same value injected into the pane as
 # TRACEPARENT; the default-off path writes neither, leaving the generated meta
 # and launch environment unchanged.
+# A fresh ship or scout spawn resolves its task id against the private
+# data/usage-taxonomy.json map (bin/fm-task-taxonomy.mjs owns the map shape) and
+# records taxonomy_project=, taxonomy_phase=, taxonomy_area=, and, when the rule
+# names one, taxonomy_milestone= in the meta; recovery carries the recorded lines
+# unchanged and secondmate spawns record none. An unclassified id, or an
+# unusable map, warns and launches with no classification recorded; a home
+# without the map is silent. The optional config/task-taxonomy-strict presence
+# flag turns each of those, including a missing map, into a refusal before any
+# lock, copy, endpoint, or record exists.
 #   --traceparent <carrier> delivers a carrier that a REMOTE parent already
 #   resolved and will record, instead of resolving one from this home's frozen
 #   decision. It is accepted only for --secondmate spawns, only as a strictly
@@ -1313,6 +1322,31 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
 fi
 ID=${POS[0]}
 fm_task_id_creation_valid "$ID" || { echo "error: invalid task id" >&2; exit 2; }
+# Task taxonomy (see header): resolved once, before any lock, copy, or endpoint,
+# so a strict refusal leaves nothing behind. Recovery keeps the recorded lines
+# through preserve_relaunch_meta; secondmates are not task cycles.
+TAXONOMY_LINES=
+if [ "$RECOVERY" -eq 0 ] && [ "$KIND" != secondmate ]; then
+  taxonomy_map="$DATA/usage-taxonomy.json"
+  taxonomy_strict=0
+  [ ! -e "$CONFIG/task-taxonomy-strict" ] || taxonomy_strict=1
+  taxonomy_rc=0
+  taxonomy_out=$(FM_DATA_OVERRIDE="$DATA" node "$FM_ROOT/bin/fm-task-taxonomy.mjs" classify "$ID" 2>&1) || taxonomy_rc=$?
+  taxonomy_problem=
+  case "$taxonomy_rc" in
+    0) TAXONOMY_LINES=$taxonomy_out ;;
+    3) taxonomy_problem="task id $ID is unclassified: no rule in $taxonomy_map matches it; add one before dispatch" ;;
+    4) [ "$taxonomy_strict" -eq 0 ] || taxonomy_problem="no task taxonomy map at $taxonomy_map" ;;
+    *) taxonomy_problem="task taxonomy map $taxonomy_map is unusable: $taxonomy_out" ;;
+  esac
+  if [ -n "$taxonomy_problem" ]; then
+    if [ "$taxonomy_strict" -eq 1 ]; then
+      echo "error: $taxonomy_problem (config/task-taxonomy-strict refuses the spawn)" >&2
+      exit 1
+    fi
+    echo "warning: $taxonomy_problem; launching without a recorded classification" >&2
+  fi
+fi
 if [ "$RECOVERY" -eq 1 ]; then
   SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"
   control_owner=$(cat "$SPAWN_CONTROL_LOCK/pid" 2>/dev/null || true)
@@ -4215,6 +4249,7 @@ preserve_relaunch_meta() {
     echo "home=$PROJ_ABS"
     echo "projects=$SECONDMATE_PROJECTS"
   fi
+  [ -z "$TAXONOMY_LINES" ] || printf '%s\n' "$TAXONOMY_LINES"
   if [ "$RECOVERY" -eq 1 ]; then
     preserve_relaunch_meta
   fi

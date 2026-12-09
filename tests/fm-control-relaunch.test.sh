@@ -289,7 +289,12 @@ test_relaunch_preserves_durable_task_metadata() {
     printf '%s\n' 'pr_head=feature/relaunch'
     printf '%s\n' 'x_request=request-19'
     printf '%s\n' 'decisions_reviewed=1'
+    printf '%s\n' 'taxonomy_area=recorded'
   } >> "$dir/home/state/rl19.meta"
+  # A map that would now classify rl19 differently: recovery must keep the
+  # spawn-recorded classification rather than re-resolving it.
+  printf '%s\n' '{"rules": [{"match": "^rl", "project": "p", "phase": "x", "area": "remapped"}]}' \
+    > "$dir/home/data/usage-taxonomy.json"
 
   out=$(run_control "$dir" rl19 relaunch --note "continuing review work"); rc=$?
   expect_code 0 "$rc" "relaunch should preserve durable metadata"$'\n'"$out"
@@ -301,6 +306,9 @@ test_relaunch_preserves_durable_task_metadata() {
     || fail "the task X request must survive relaunch"
   [ "$(meta_field "$dir" rl19 decisions_reviewed)" = 1 ] \
     || fail "the task decision state must survive relaunch"
+  [ "$(grep -c '^taxonomy_area=' "$dir/home/state/rl19.meta")" = 1 ] \
+    && [ "$(meta_field "$dir" rl19 taxonomy_area)" = recorded ] \
+    || fail "the spawn-recorded taxonomy must survive relaunch exactly once, unre-resolved"
   pass "fm-control relaunch: durable task metadata survives replacement launch publication"
 }
 

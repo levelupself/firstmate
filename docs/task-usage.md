@@ -42,3 +42,13 @@ Full-history session queries can exceed the former 15-second limit on large stor
 The fleet snapshot uses its shorter `FM_FLEET_USAGE_TIMEOUT` and may serve an existing reading marked `stale:true` when a fresh reading is unavailable.
 Cleanup removes the volatile usage cache while preserving the durable snapshot.
 The live demonstration of two sequential dispatched tasks sharing a reused local copy has not yet been observed, nor has an improved live capture rate; both require dispatches after deployment.
+
+## Task taxonomy and grouped report
+
+Task ids are classified by project, phase, and area through the optional private map `data/usage-taxonomy.json`, which stays in each home and never in tracked files.
+Rules are tried in order and the first match wins; a rule may also name a milestone whose optional dollar estimate the map declares.
+`bin/fm-task-taxonomy.mjs`'s header owns the exact map shape, the classification precedence, and the report's JSON contract.
+A fresh ship or scout spawn records its classification in the task metadata, the usage snapshot carries it, and recovery keeps it unchanged, so later map edits never reshuffle earlier tasks.
+An unclassified id or unusable map warns and still launches, and a home with no map sees nothing; the optional `config/task-taxonomy-strict` flag in [configuration.md](configuration.md#task-taxonomy-strict-mode-configtask-taxonomy-strict) turns those cases into refusals.
+`bin/fm-usage-report.sh [--json] [<id-regex>]` groups recorded usage by project, phase, and area, compares each milestone's actual cost with its estimate, and lists unclassified tasks and live tasks with no usage recorded yet.
+An unclassified task is fixed by adding a map rule, never by sorting it by hand.

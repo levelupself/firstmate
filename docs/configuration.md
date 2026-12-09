@@ -224,6 +224,13 @@ A Secondmate on a remote route is covered the same way: the primary resolves and
 The presence flag is session-scoped enablement, so it transfers at launch and is left unchanged by live convergence into a running home.
 See [`trace-context.md`](trace-context.md) for carrier semantics, supported routes, the manual fleet-restart requirement, the session boundary, and safety limits; `bin/fm-trace-context-lib.sh`'s header owns the exact mechanics, and [`verification/trace-context.md`](verification/trace-context.md) records repeatable evidence.
 
+## Task taxonomy strict mode (config/task-taxonomy-strict)
+
+The optional local, gitignored `config/task-taxonomy-strict` presence flag makes a fresh ship or scout spawn refuse a task id that the private `data/usage-taxonomy.json` map does not classify, and also refuse when that map is missing or unusable.
+Without the flag, those spawns warn and launch with no recorded classification, and a home without the map stays silent.
+The refusal happens before any copy, endpoint, or task record exists, so the fix is to add a map rule and spawn again.
+See [`task-usage.md`](task-usage.md#task-taxonomy-and-grouped-report) for the map and the grouped usage report.
+
 ## Gate defaults (.no-mistakes.yaml)
 
 The tracked `.no-mistakes.yaml` keeps test evidence outside the repo and pins `commands.lint` to `bin/fm-lint.sh` so local lint matches CI.
