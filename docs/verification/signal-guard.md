@@ -70,15 +70,22 @@ Refresh this page with a live run when either harness is available.
 
 Date: 2026-12-11.
 Node: v22.23.1 on Linux.
+The serial runner (`bin/fm-test-run.sh`) invoked the following commands with EOF stdin and captured output, one worker at nice 19 and thread/build limits of two.
+Selected output is shown.
 
 ```console
-$ nice -n 19 env UV_THREADPOOL_SIZE=2 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2 tests/fm-signal-pretool-check.test.sh
-ok - child PID records require preceding bindings in the signal shell and survive no writes
+$ bash tests/fm-signal-pretool-check.test.sh
+ok - child PID records are scoped, ordered, and invalidated by writes; nested signals stay inspected
+$ bash tests/fm-arm-pretool-check.test.sh
+$ bash tests/fm-cd-pretool-check.test.sh
+ok - cd-guard acceptance matrix: 63 cases x 5 harness entry forms, block/allow all correct
+FM_TEST_SUMMARY ran=3 failed=0 skipped_gate=0 duration_ms=84202
 ```
 
-The command exited zero with 23 passing test groups, including the generated Claude, OpenCode, and Pi transport checks.
-The child-PID group checks 32 denials and 10 allowed forms through the real command checker.
-These are policy decisions only: submitted subshell, use-before-binding, arithmetic, conditional, asynchronous, pipeline, function, and indirect-write examples are never executed.
-Allowed forms include straight-line bind/use, shell-local bind/use, synchronous brace groups, inherited subshell bindings, and a fresh binding after arithmetic invalidation.
-The policy and transport are shared across runtime backends; these decisions do not depend on terminal or vendor output.
-This portable regression does not refresh the separate live-harness evidence above.
+All three guard scripts exited zero; the signal suite reported 23 passing test groups, including the generated Claude, OpenCode, and Pi transport checks.
+The child-PID group checks 41 denials and 15 allowed forms through the real command checker.
+Submitted signal examples are policy inputs only and are never executed.
+The cases cover scope, preceding assignments, arithmetic and array writes, quoted assignment words, deferred writers, and signal discovery inside arithmetic substitutions.
+Allowed controls include straight-line and shell-local bind/use, synchronous brace groups, inherited subshell bindings, a fresh binding after arithmetic invalidation, nested child-shell bindings, harmless probes, and literal heredoc data.
+The arm and cd suites verify compatibility after the shared lexer began retaining raw word spelling for assignment proof.
+These decisions do not depend on terminal or vendor output and do not refresh the separate live-harness evidence above.
