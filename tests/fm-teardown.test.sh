@@ -1499,8 +1499,8 @@ test_untracked_claude_command_refuses() {
   land_shippable_commit "$case_dir"
   mkdir -p "$case_dir/wt/.claude/commands"
   printf 'custom command\n' > "$case_dir/wt/.claude/commands/custom.md"
-  assert_grep '?? .claude/' <(git -C "$case_dir/wt" status --porcelain) \
-    "untracked-claude-command: fixture did not collapse the new directory"
+  [ "$(git -C "$case_dir/wt" status --porcelain --untracked-files=normal)" = '?? .claude/' ] \
+    || fail "untracked-claude-command: fixture did not collapse the new directory"
 
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -1548,6 +1548,84 @@ SH
   pass "return retries recheck new work and keep the task branch until return succeeds"
 }
 
+test_independent_repository_branch_cleanup() {
+  local case_dir rc project_tip project_after task_tip
+  case_dir=$(make_case independent-repository)
+  git -C "$case_dir/project" worktree remove "$case_dir/wt" \
+    || fail "independent-repository: could not remove the clean fixture copy"
+  git -C "$case_dir/project" checkout -q fm/task-x1 \
+    || fail "independent-repository: could not select the project's branch"
+  printf 'project-only work\n' > "$case_dir/project/project-only.txt"
+  git -C "$case_dir/project" add project-only.txt \
+    || fail "independent-repository: could not stage the project's work"
+  git -C "$case_dir/project" -c user.name=t -c user.email=t@t commit -qm 'private project work' \
+    || fail "independent-repository: could not commit the project's work"
+  project_tip=$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)
+  git -C "$case_dir/project" checkout -q main \
+    || fail "independent-repository: could not leave the project's branch"
+  git clone -q "$case_dir/origin.git" "$case_dir/wt" \
+    || fail "independent-repository: could not clone the task copy"
+  git -C "$case_dir/wt" checkout -qb fm/task-x1 \
+    || fail "independent-repository: could not create the task branch"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt landed 'landed clone work' \
+    || fail "independent-repository: could not commit the task's work"
+  git -C "$case_dir/wt" push -q origin fm/task-x1 \
+    || fail "independent-repository: could not land the task's work"
+  task_tip=$(git -C "$case_dir/wt" rev-parse HEAD)
+  [ "$task_tip" != "$project_tip" ] || fail "independent-repository: branch tips must differ"
+  add_lsof_no_holder "$case_dir"
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "independent-repository: clean pushed task cleanup must succeed"
+  project_after=$(git -C "$case_dir/project" rev-parse --verify refs/heads/fm/task-x1 2>/dev/null) \
+    || fail "independent-repository: cleanup deleted the project's unrelated branch"
+  [ "$project_after" = "$project_tip" ] \
+    || fail "independent-repository: cleanup changed the project's unrelated branch"
+  if git -C "$case_dir/wt" show-ref --verify --quiet refs/heads/fm/task-x1; then
+    fail "independent-repository: cleanup left the task clone's branch behind"
+  fi
+  assert_absent "$case_dir/state/task-x1.meta" "independent-repository: task record was not retired"
+  pass "cleanup deletes only the original task repository's branch, preserving an independent project's work"
+}
+
+test_tracked_hook_paths_allow() {
+  local case_dir rc
+  case_dir=$(make_case tracked-hook-paths)
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.claude" "$case_dir/wt/.opencode/plugins"
+  printf '{"project":true}\n' > "$case_dir/wt/.claude/settings.local.json"
+  printf '// project plugin\n' > "$case_dir/wt/.opencode/plugins/fm-turn-end.js"
+  git -C "$case_dir/wt" add .claude/settings.local.json .opencode/plugins/fm-turn-end.js \
+    || fail "tracked-hook-paths: could not stage the project files"
+  git -C "$case_dir/wt" -c user.name=t -c user.email=t@t commit -qm 'project-owned hooks' \
+    || fail "tracked-hook-paths: could not commit the project files"
+  git -C "$case_dir/wt" push -q origin fm/task-x1 \
+    || fail "tracked-hook-paths: could not land the project files"
+  [ -z "$(git -C "$case_dir/wt" status --porcelain --untracked-files=all)" ] \
+    || fail "tracked-hook-paths: the fixture must start clean"
+  add_lsof_no_holder "$case_dir"
+  cat > "$case_dir/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = return ]; then
+  wt=${*: -1}
+  [ -f "$wt/.claude/settings.local.json" ] || exit 77
+  [ -f "$wt/.opencode/plugins/fm-turn-end.js" ] || exit 77
+  : > "$wt/../tracked-at-return"
+fi
+SH
+  chmod +x "$case_dir/fakebin/treehouse"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "tracked-hook-paths: cleanup must accept clean pushed project hooks"
+  assert_present "$case_dir/tracked-at-return" "tracked-hook-paths: tracked files were removed before return"
+  assert_present "$case_dir/wt/.claude/settings.local.json" "tracked Claude settings were removed"
+  assert_present "$case_dir/wt/.opencode/plugins/fm-turn-end.js" "tracked OpenCode plugin was removed"
+  assert_absent "$case_dir/state/task-x1.meta" "tracked-hook-paths: task record was not retired"
+  pass "clean pushed project-owned hook files survive until the copy is returned"
+}
+
 test_generated_claude_settings_allow() {
   local case_dir rc exclude
   case_dir=$(make_case generated-claude-settings)
@@ -1560,6 +1638,10 @@ test_generated_claude_settings_allow() {
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "generated-claude-settings: exact spawn exclusion must still allow cleanup"
+  assert_absent "$case_dir/wt/.claude/settings.local.json" "generated settings were not removed"
+  if git -C "$case_dir/project" show-ref --verify --quiet refs/heads/fm/task-x1; then
+    fail "generated-claude-settings: the linked task branch was not removed"
+  fi
   pass "the exact generated Claude settings exclusion still allows cleanup"
 }
 
@@ -4743,7 +4825,9 @@ if [ "${1:-}" = --work-safety ]; then
     claude) test_untracked_claude_command_refuses ;;
     generated) test_generated_claude_settings_allow ;;
     retry) test_return_retry_rechecks_work ;;
-    *) fail "expected --work-safety edit|commit|claude|generated|retry" ;;
+    independent) test_independent_repository_branch_cleanup ;;
+    tracked) test_tracked_hook_paths_allow ;;
+    *) fail "expected --work-safety edit|commit|claude|generated|retry|independent|tracked" ;;
   esac
   exit $?
 fi
@@ -4762,6 +4846,8 @@ test_shutdown_writer_refuses commit || exit 1
 test_untracked_claude_command_refuses
 test_generated_claude_settings_allow
 test_return_retry_rechecks_work
+test_independent_repository_branch_cleanup
+test_tracked_hook_paths_allow
 
 test_local_only_fork_remote_allows
 test_teardown_preserves_open_pr_poll_when_compatible
