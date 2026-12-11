@@ -65,3 +65,20 @@ Pi 0.87.1 is installed on this host but has no authenticated provider (`pi -p` e
 OpenCode is not installed on this host.
 For both, `tests/fm-signal-pretool-check.test.sh` loads the generated per-task artifact in a Node host and drives its pre-tool handler directly.
 Refresh this page with a live run when either harness is available.
+
+## Ordered child-PID binding decisions
+
+Date: 2026-12-11.
+Node: v22.23.1 on Linux.
+
+```console
+$ nice -n 19 env UV_THREADPOOL_SIZE=2 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2 tests/fm-signal-pretool-check.test.sh
+ok - child PID records require preceding bindings in the signal shell and survive no writes
+```
+
+The command exited zero with 23 passing test groups, including the generated Claude, OpenCode, and Pi transport checks.
+The child-PID group checks 26 denials and 10 allowed forms through the real command checker.
+These are policy decisions only: submitted subshell, use-before-binding, arithmetic, conditional, asynchronous, pipeline, function, and indirect-write examples are never executed.
+Allowed forms include straight-line bind/use, shell-local bind/use, synchronous brace groups, inherited subshell bindings, and a fresh binding after arithmetic invalidation.
+The policy and transport are shared across runtime backends; these decisions do not depend on terminal or vendor output.
+This portable regression does not refresh the separate live-harness evidence above.
