@@ -235,6 +235,19 @@ test_teardown_skips_gracefully_when_dir_missing() {
   pass "fm-teardown skips gracefully when tasktmp= points to a nonexistent dir"
 }
 
+test_teardown_preserves_legacy_unowned_root() {
+  local id=td-legacy-shared task_tmp="$TMP_ROOT/legacy-root" fake
+  mkdir -p "$task_tmp/gotmp"
+  printf 'other home\n' > "$task_tmp/gotmp/sentinel"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" > "$TMP_ROOT/legacy.log" 2>&1 \
+    || fail "teardown should retire a legacy record while preserving its ambiguous root"
+  [ -f "$task_tmp/gotmp/sentinel" ] || fail "teardown deleted an unowned legacy temporary root"
+  pass "teardown preserves legacy temporary roots without ownership evidence"
+}
+
+test_teardown_preserves_legacy_unowned_root
+
 test_teardown_removes_tasktmp_dir
 test_teardown_skips_gracefully_without_tasktmp
 test_teardown_skips_gracefully_when_dir_missing
