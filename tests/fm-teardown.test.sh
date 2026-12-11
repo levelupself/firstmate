@@ -1514,6 +1514,40 @@ test_untracked_claude_command_refuses() {
   pass "untracked Claude commands refuse cleanup with the individual path"
 }
 
+test_return_retry_rechecks_work() {
+  local case_dir rc
+  case_dir=$(make_case return-retry-work)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt landed 'landed feature'
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  add_lsof_no_holder "$case_dir"
+  cat > "$case_dir/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = return ]; then
+  wt=${*: -1}
+  printf 'return\n' >> "$wt/../attempts"
+  if [ "$(wc -l < "$wt/../attempts")" -eq 1 ]; then
+    printf 'saved during failed return\n' > "$wt/feature.txt"
+    printf "fatal: Unable to create '%s': File exists.\n" \
+      "$(git -C "$wt" rev-parse --git-path index.lock)" >&2
+    exit 128
+  fi
+  git -C "$wt" reset --hard -q
+fi
+SH
+  chmod +x "$case_dir/fakebin/treehouse"
+  rc=0
+  FM_TREEHOUSE_RETURN_LOCK_RETRY_WAIT_SECS=0 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "return-retry-work: changed work must refuse the next return attempt"
+  assert_grep 'saved during failed return' "$case_dir/wt/feature.txt" "retry discarded saved work"
+  [ "$(wc -l < "$case_dir/attempts")" -eq 1 ] || fail "unsafe second return was attempted"
+  assert_present "$case_dir/state/task-x1.meta" "return retry removed the task record"
+  git -C "$case_dir/project" show-ref --verify --quiet refs/heads/fm/task-x1 \
+    || fail "return retry deleted the task branch before success"
+  pass "return retries recheck new work and keep the task branch until return succeeds"
+}
+
 test_generated_claude_settings_allow() {
   local case_dir rc exclude
   case_dir=$(make_case generated-claude-settings)
@@ -4476,14 +4510,7 @@ if [ "${1:-}" = --build-output ]; then
   test_persistent_index_lock_exhausts_retries_and_refuses_loudly
   exit 0
 fi
-test_build_output_pruning
-test_footprint_gate_refuses_over_budget_copy
-test_footprint_gate_retires_under_budget_copy
-test_footprint_gate_measures_after_return_prune
-test_footprint_override_proceeds_and_logs_reason
-test_footprint_failed_listing_refuses
-test_footprint_literal_paths
-test_footprint_forced_descendants
+
 
 # --- pool-lease copy binding --------------------------------------------------
 #
@@ -4714,15 +4741,26 @@ if [ "${1:-}" = --work-safety ]; then
     edit|commit) test_shutdown_writer_refuses "$2" ;;
     claude) test_untracked_claude_command_refuses ;;
     generated) test_generated_claude_settings_allow ;;
-    *) fail "expected --work-safety edit|commit|claude|generated" ;;
+    retry) test_return_retry_rechecks_work ;;
+    *) fail "expected --work-safety edit|commit|claude|generated|retry" ;;
   esac
-  exit 0
+  exit $?
 fi
 
-test_shutdown_writer_refuses edit
-test_shutdown_writer_refuses commit
+test_build_output_pruning
+test_footprint_gate_refuses_over_budget_copy
+test_footprint_gate_retires_under_budget_copy
+test_footprint_gate_measures_after_return_prune
+test_footprint_override_proceeds_and_logs_reason
+test_footprint_failed_listing_refuses
+test_footprint_literal_paths
+test_footprint_forced_descendants
+
+test_shutdown_writer_refuses edit || exit 1
+test_shutdown_writer_refuses commit || exit 1
 test_untracked_claude_command_refuses
 test_generated_claude_settings_allow
+test_return_retry_rechecks_work
 
 test_local_only_fork_remote_allows
 test_teardown_preserves_open_pr_poll_when_compatible
