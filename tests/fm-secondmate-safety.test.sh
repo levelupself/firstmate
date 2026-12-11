@@ -2995,7 +2995,7 @@ test_normal_teardown_refuses_unpublished_child() {
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   [ "$rc" -ne 0 ] || fail "normal retirement proceeded while a fresh child was unpublished"
-  [ -d "$subhome" ] || fail "normal retirement removed the publishing case_home"
+  [ -d "$subhome" ] || fail "normal retirement removed the publishing home"
   [ -f "$case_home/state/domain.meta" ] || fail "normal retirement removed parent identity"
   grep -F 'kill-window' "$log" >/dev/null && fail "normal retirement closed an endpoint despite contention"
   grep -F 'task-set lock is held' "$TMP_ROOT/normal-unpublished.out" >/dev/null \
@@ -3003,7 +3003,7 @@ test_normal_teardown_refuses_unpublished_child() {
   pass "normal retirement refuses an unpublished fresh child before the empty check"
 }
 
-# The child project lives outside the retiring case_home, as it does with a shared
+# The child project lives outside the retiring home, as it does with a shared
 # pool. A released child record cannot authorize destroying a subsequent lease.
 test_recursive_copy_ownership() {
   local scenario case_home subhome rec childproj childwt fakebin log pool rc expect_records
@@ -3057,7 +3057,7 @@ EOF
         ;;
       ledger-reheld|ledger-live)
         FM_HOME="$subhome" "$ROOT/bin/fm-worktree-allocation.sh" acquire outsider "$childproj" "$childwt" 2026-12-11T00:00:00Z fresh \
-          || fail "could not stage child-case_home allocation ledger"
+          || fail "could not stage child-home allocation ledger"
         if [ "$scenario" = ledger-reheld ]; then
           printf 'teardown_at=2026-12-11T00:00:00Z\n' >> "$subhome/state/child.meta"
           expect_records=1
