@@ -40,6 +40,7 @@ MERGEABLE_STATE=${fields[1]}
 # The rollup covers all contexts, avoiding a first-page-only green result.
 # SUCCESS includes neutral/skipped CheckRuns; EXPECTED StatusContexts, like
 # skipped checks in the existing reporter, do not prevent readiness.
+# shellcheck disable=SC2016 # GraphQL variables stay literal; URL segments are validated.
 CHECK_QUERY='query($head: GitObjectID!) {
   repository(owner: "'"$PR_OWNER"'", name: "'"$PR_REPO"'") {
     object(oid: $head) { ... on Commit {
