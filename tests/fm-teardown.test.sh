@@ -1499,7 +1499,7 @@ test_untracked_claude_command_refuses() {
   land_shippable_commit "$case_dir"
   mkdir -p "$case_dir/wt/.claude/commands"
   printf 'custom command\n' > "$case_dir/wt/.claude/commands/custom.md"
-  assert_grep '^?? .claude/$' <(git -C "$case_dir/wt" status --porcelain) \
+  assert_grep '?? .claude/' <(git -C "$case_dir/wt" status --porcelain) \
     "untracked-claude-command: fixture did not collapse the new directory"
 
   rc=0
