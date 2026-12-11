@@ -1756,11 +1756,11 @@ teardown_copy_binding_check() {
 # retiring parent, including when the two homes reuse a task id.
 TEARDOWN_CHILD_COPY_RECORDS_ONLY=0
 teardown_child_copy_binding_check() {  # <home> <meta>
-  local home=$1 META=$2 ID STATE WT PROJ POOL_LEASE_ID
+  local child_owner_home=$1 META=$2 ID STATE WT PROJ POOL_LEASE_ID
   local TEARDOWN_COPY_RECORDS_ONLY=0
   local -x FM_HOME=$1 FM_DATA_OVERRIDE="$1/data" FM_STATE_OVERRIDE="$1/state"
   ID=$(basename "$META" .meta)
-  STATE="$home/state"
+  STATE="$child_owner_home/state"
   WT=$(meta_value "$META" worktree)
   PROJ=$(meta_value "$META" project)
   POOL_LEASE_ID=$(meta_value "$META" pool_lease_id)
