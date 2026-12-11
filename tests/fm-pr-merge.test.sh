@@ -94,12 +94,12 @@ if [ "${1:-} ${2:-} ${3:-}" = 'api POST graphql' ]; then
   esac
   printf 'checked_head: %s\nrollup_state: %s\ncheck_count: %s\n' \
     "${FM_TEST_EVIDENCE_HEAD:-$head}" "$rollup" "$count"
-  if [ -n "${FM_TEST_MOVE_HEAD:-}" ]; then
+  if [ "${FM_TEST_MOVE_HEAD:-}" = during-readiness ]; then
     printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
   fi
   exit 0
 fi
-if [ "${1:-} ${2:-}" = 'pr checks' ] && [ -n "${FM_TEST_MOVE_HEAD:-}" ]; then
+if [ "${1:-} ${2:-}" = 'pr checks' ] && [ "${FM_TEST_MOVE_HEAD:-}" = during-readiness ]; then
   printf '%s\n' 'summary: "2 passed, 0 failed, 2 total"'
   printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
   exit 0
@@ -113,6 +113,9 @@ if [ "${1:-} ${2:-}" != 'pr merge' ]; then
   exec "$case_dir/fakebin/gh" "$@"
 fi
 printf '%s\n' "$*" >> "$case_dir/gh-native.log"
+if [ "${FM_TEST_MOVE_HEAD:-}" = at-merge ]; then
+  printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
+fi
 args=()
 expected=
 while [ "$#" -gt 0 ]; do
@@ -1608,7 +1611,7 @@ test_method_equals_merge_method_not_overridden() {
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/23 -- --method=merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "method-equals-merge-method: fm-pr-merge failed"
 
-  grep -qxF 'pr merge 23 --repo example/repo --method=merge' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 23 --repo example/repo --merge' "$case_dir/gh-axi.log" \
     || fail "method-equals-merge-method: caller --method=merge was not forwarded without an extra default --squash"
   pass "fm-pr-merge respects --method=<value> as an explicit merge method"
 }
@@ -1805,9 +1808,7 @@ test_head_moves_after_readiness() {
   case_dir=$(make_case after-readiness)
   add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   # Interleave the remote push at the actual native merge call, after evidence.
-  sed -i '/^args=()/i printf "%s\\n" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"' \
-    "$case_dir/nativebin/gh"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/204 \
+  FM_TEST_MOVE_HEAD=at-merge run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/204 \
     > "$case_dir/out" 2> "$case_dir/err" || rc=$?
   assert_absent "$case_dir/gh-axi.log.merged" 'after-readiness: unchecked replacement reached mutation'
   expect_code 1 "$rc" 'after-readiness: expected-head precondition must refuse'

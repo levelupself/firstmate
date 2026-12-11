@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate forge evidence consumed by fm-pr-landed-lib.sh.
 
-Usage: fm-pr-evidence.py pr|base|repository|comparison < gh-axi response
+Usage: fm-pr-evidence.py pr|base|repository|comparison|readiness|checks < gh-axi response
        fm-pr-evidence.py gitlab-pr|gitlab-base|gitlab-repository|gitlab-ancestor < JSON
 The gh-axi 0.1.29 API has no raw JSON output mode: even --jq/--template
 results are rendered as TOON. This deliberately bounded fallback accepts only
@@ -128,6 +128,20 @@ def main():
             raise missing
         if unmerged:
             values = values[:1]
+    elif mode == 'readiness':
+        values = [field(record, 'head_sha', r'[0-9a-f]{40}'),
+                  field(record, 'mergeable_state', r'[a-z_]+')]
+    elif mode == 'checks':
+        head = field(record, 'checked_head', r'[0-9a-f]{40}')
+        count = int(field(record, 'check_count', r'0|[1-9][0-9]*'))
+        state = field(record, 'rollup_state', r'SUCCESS|EXPECTED|FAILURE|ERROR|PENDING', True)
+        if count == 0:
+            result = 'ABSENT'
+        elif not state:
+            raise EvidenceError('forge evidence field rollup_state is absent or null', 2)
+        else:
+            result = 'passing' if state in ('SUCCESS', 'EXPECTED') else 'failing'
+        values = [head, result]
     elif mode == 'base':
         values = [field(record, 'base_ref', branch)]
     elif mode == 'ancestor':
