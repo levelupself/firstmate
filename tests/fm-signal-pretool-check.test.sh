@@ -610,7 +610,10 @@ test_child_pid_scope_order_and_writes() {
     'f() { sleep 30 & pid=$!; }; kill "$pid"' \
     'sleep 30 & pid=$!; code="((pid++))"; eval "$code"; kill "$pid"' \
     'sleep 30 & pid=$!; target=pid; printf -v "$target" %s 1; kill "$pid"' \
-    'sleep 30 & pid=$!; declare -n alias=pid; alias=1; kill "$pid"'; do
+    'sleep 30 & pid=$!; declare -n alias=pid; alias=1; kill "$pid"' \
+    'f() { ((pid++)); }; sleep 30 & pid=$!; f; kill "$pid"' \
+    'function f { ((pid++)); }; sleep 30 & pid=$!; f; kill "$pid"' \
+    'sleep 30 & pid=$!; trap '\''((pid++))'\'' DEBUG; kill "$pid"'; do
     actual=$(check "$cmd")
     if [ "$actual" != "2 signal-unprovable-target" ]; then
       printf 'binding regression: %s: expected denial, got %s\n' "$cmd" "$actual" >&2
