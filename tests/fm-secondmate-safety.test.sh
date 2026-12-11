@@ -3003,6 +3003,26 @@ test_normal_teardown_refuses_unpublished_child() {
   pass "normal retirement refuses an unpublished fresh child before the empty check"
 }
 
+test_normal_teardown_does_not_visit_unvalidated_child_home() {
+  local case_home subhome outside fakebin log rec rc
+  rec=$(seed_empty_task_set_home normal-unvalidated-child)
+  IFS='|' read -r case_home subhome <<< "$rec"
+  outside="$TMP_ROOT/normal-unvalidated-outside"
+  mkdir -p "$subhome/state" "$outside"
+  fm_write_meta "$subhome/state/child.meta" 'kind=secondmate' "home=$outside" "worktree=$outside"
+  fakebin=$(make_fake_tmux "$TMP_ROOT/normal-unvalidated-fake")
+  log="$TMP_ROOT/normal-unvalidated-fake/tmux.log"
+  rc=0
+  PATH="$fakebin:$PATH" FM_HOME="$case_home" FM_FAKE_TMUX_LOG="$log" \
+    FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/normal-unvalidated-fake/pane.txt" \
+    "$ROOT/bin/fm-teardown.sh" domain >"$TMP_ROOT/normal-unvalidated.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "normal retirement accepted an existing child"
+  [ ! -e "$outside/state" ] || fail "normal retirement visited an unvalidated child home before refusing"
+  [ -f "$case_home/state/domain.meta" ] || fail "normal child refusal removed parent identity"
+  grep -F 'kill-window' "$log" >/dev/null && fail "normal child refusal closed an endpoint"
+  pass "normal retirement refuses existing children without visiting their unvalidated homes"
+}
+
 # The child project lives outside the retiring home, as it does with a shared
 # pool. A released child record cannot authorize destroying a subsequent lease.
 test_recursive_copy_ownership() {
@@ -3106,6 +3126,7 @@ EOF
 }
 
 test_normal_teardown_refuses_unpublished_child
+test_normal_teardown_does_not_visit_unvalidated_child_home
 test_recursive_copy_ownership
 test_fm_home_parameterization
 test_lock_status_is_per_home
