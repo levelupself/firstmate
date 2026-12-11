@@ -942,6 +942,7 @@ SPAWN_POOL_LEASE_RETURN_ON_ABORT=0
 SPAWN_POOL_LEASE_LEDGER_ACQUIRED=0
 CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
+TASK_TMP_NEW=0
 
 parse_orca_worktree_result() {
   local raw=$1 rest
@@ -1132,6 +1133,18 @@ spawn_abort_cleanup() {
   if [ "$CONFIG_INHERIT_LOCK_HELD" = 1 ]; then
     CONFIG_INHERIT_LOCK_HELD=0
     fm_lock_release "$CONFIG_INHERIT_LOCK" || true
+  fi
+  # A failed recovery can restore its prior record after allocating a root
+  # for legacy metadata. Retire only this invocation's unbound allocation;
+  # a published or restored binding always retains its own root.
+  if [ "$status" -ne 0 ] && [ "$TASK_TMP_NEW" = 1 ] \
+     && { [ "$(fm_meta_get "$STATE/$ID.meta" tasktmp)" != "$TASK_TMP" ] \
+       || [ "$(fm_meta_get "$STATE/$ID.meta" tasktmp_owner)" != "$TASK_TMP_OWNER" ]; }; then
+    if fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$FM_HOME" "$STATE" "$ID"; then
+      rm -rf -- "$TASK_TMP" || echo "warning: could not remove unrecorded temporary root '$TASK_TMP' after the failed spawn" >&2
+    else
+      echo "warning: preserving temporary root '$TASK_TMP' after its ownership could not be verified" >&2
+    fi
   fi
   # Last, after every endpoint cleanup above: the pane's shell may already sit
   # inside the leased copy, and `treehouse return` terminates the processes it
@@ -3715,6 +3728,7 @@ if [ -n "$TASK_TMP_OWNER" ]; then
 else
   [ -z "$TASK_TMP" ] || echo "notice: preserving unowned legacy temporary root '$TASK_TMP'; allocating a private root for $ID" >&2
   fm_task_tmp_create "$FM_HOME" "$STATE" "$ID" || exit 1
+  TASK_TMP_NEW=1
 fi
 
 # Per-harness turn-end hook where enabled: a file that touches
