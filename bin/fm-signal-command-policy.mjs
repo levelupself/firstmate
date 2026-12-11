@@ -94,19 +94,19 @@ function isChildPidExpansion(value) {
 // Static analysis: find every signal send and every variable binding.
 
 function newAnalysis() {
-  return { sends: [], candidates: new Set(), disqualified: new Set(), unclassifiable: false, unprovable: false };
+  return { sends: [], unclassifiable: false, unprovable: false };
 }
 
-function recordAssignment(analysis, word) {
+function recordAssignment(scope, word) {
   const match = word.value.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
-  if (match && !word.subs.length && isChildPidExpansion(match[2])) analysis.candidates.add(match[1]);
+  if (match && !word.literal && !word.subs.length && isChildPidExpansion(match[2])) scope.candidates.add(match[1]);
 }
 
-function childPidVariables(command, { candidates, disqualified }) {
+function childPidVariables({ text: command, candidates, disqualified }) {
   return new Set([...candidates].filter((name) => {
     if (disqualified.has(name)) return false;
     const assignments = [...command.matchAll(new RegExp(name + "\\+?=", "g"))];
-    return assignments.length > 0 && assignments.every((match) => match[0] === name + "=" &&
+    return assignments.every((match) => match[0] === name + "=" &&
       /^(?:"\$(?:!|\{!\})"|'\$(?:!|\{!\})'|\$(?:!|\{!\}))(?=$|[\s;&|()<>])/.test(command.slice(match.index + match[0].length)));
   }));
 }
@@ -187,9 +187,9 @@ function shellPayload(name, args) {
   return { kind: stdin || i === args.length ? "stdin" : "script" };
 }
 
-function recordSignalSend(analysis, name, args, source) {
+function recordSignalSend(analysis, name, args, source, scope) {
   if (name === "kill") {
-    analysis.sends.push({ tool: "kill", args, source });
+    analysis.sends.push({ tool: "kill", args, source, childPidVars: childPidVariables(scope) });
     return;
   }
   if (BY_NAME_TOOLS.has(name)) {
@@ -202,13 +202,13 @@ function recordSignalSend(analysis, name, args, source) {
   }
 }
 
-function analyzePayload(words, analysis, depth) {
+function analyzePayload(words, analysis, depth, scope = null, shared = false) {
   const text = words.map((word) => [word.value, ...word.subs.map((sub) => sub.content)].join(" ")).join(" ");
   if (words.some((word) => !word.literal || word.subs.length || word.unquotedExpansion)) {
     if (mentionsSignalTool(text)) analysis.unprovable = true;
     return;
   }
-  analyzeProgram(words.map((word) => word.value).join(" "), analysis, depth + 1);
+  analyzeProgram(words.map((word) => word.value).join(" "), analysis, depth + 1, scope, shared);
 }
 
 function nodeMentionsSignal(tokens) {
@@ -218,7 +218,7 @@ function nodeMentionsSignal(tokens) {
   ].join(" ")));
 }
 
-function analyzeSplitPayload(payload, analysis, depth, source, tokens) {
+function analyzeSplitPayload(payload, analysis, depth, source, tokens, scope) {
   if (!payload.literal || payload.subs.length || payload.unquotedExpansion ||
       !/^[A-Za-z0-9_./=+: \t-]*$/.test(payload.value)) {
     if (nodeMentionsSignal(tokens)) analysis.unprovable = true;
@@ -231,20 +231,31 @@ function analyzeSplitPayload(payload, analysis, depth, source, tokens) {
     redirections.push(tokens[i]);
     if (!tokens[i].inlineTarget && tokens[i + 1]?.type === "word") redirections.push(tokens[++i]);
   }
-  analyzeNode([...split.tokens, ...payload.trailingWords, ...redirections], analysis, depth + 1, source);
+  analyzeNode([...split.tokens, ...payload.trailingWords, ...redirections], analysis, depth + 1, scope, source);
 }
 
 function recordFindExec(analysis, args, depth) {
   for (let i = 0; i < args.length; i += 1) {
     if (!FIND_EXEC_ACTIONS.has(args[i].value)) continue;
     const end = args.findIndex((word, index) => index > i + 1 && (word.value === ";" || word.value === "+"));
-    analyzeNode(args.slice(i + 1, end === -1 ? undefined : end), analysis, depth + 1, "find");
+    analyzeNode(args.slice(i + 1, end === -1 ? undefined : end), analysis, depth + 1, newScope(""), "find");
     if (end === -1) break;
     i = end;
   }
 }
 
-function analyzeProgram(text, analysis, depth = 0) {
+// Bindings belong to one shell execution path, never to the whole submitted
+// command. Copies may inherit a proof but cannot publish assignments outward.
+function newScope(text, parent = null, shared = false) {
+  return {
+    text,
+    functions: shared ? parent.functions : new Set(parent?.functions),
+    candidates: shared ? parent.candidates : new Set(parent?.candidates),
+    disqualified: shared ? parent.disqualified : new Set(parent?.disqualified),
+  };
+}
+
+function analyzeProgram(text, analysis, depth = 0, parent = null, shared = false) {
   if (depth > 12) {
     if (mentionsSignalTool(text)) analysis.unclassifiable = true;
     return;
@@ -254,11 +265,32 @@ function analyzeProgram(text, analysis, depth = 0) {
     if (mentionsSignalTool(text)) analysis.unclassifiable = true;
     return;
   }
-  const { nodes } = splitProgram(lexed.tokens);
-  for (const node of nodes) analyzeNode(node, analysis, depth);
+  const scope = newScope(text, parent, shared);
+  const { nodes, separators } = splitProgram(lexed.tokens);
+  let compound = false;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    // The lexer is not a control-flow parser. Do not carry bindings across
+    // branch/loop boundaries or prove assignments in a compound body.
+    const head = node.find((token) => token.type === "word");
+    if (head && !head.quoted && /^(if|then|else|elif|while|until|for|select|do|done|fi|case|esac)$/.test(head.value)) {
+      scope.candidates.clear();
+      compound = !["done", "fi", "esac"].includes(head.value);
+    }
+    const isolated = ["&", "|", "|&"].includes(separators[i]) || ["|", "|&"].includes(separators[i - 1]);
+    const conditional = ["&&", "||"].includes(separators[i - 1]) || compound;
+    const current = isolated || conditional ? newScope(text, scope) : scope;
+    analyzeNode(node, analysis, depth, current);
+    if (conditional && !isolated) {
+      for (const name of current.functions) scope.functions.add(name);
+      for (const name of scope.candidates) {
+        if (!current.candidates.has(name) || current.disqualified.has(name)) scope.candidates.delete(name);
+      }
+    }
+  }
 }
 
-function analyzeNode(rawTokens, analysis, depth, source = "argv") {
+function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
   if (depth > 12) {
     analysis.unclassifiable = true;
     return;
@@ -267,6 +299,16 @@ function analyzeNode(rawTokens, analysis, depth, source = "argv") {
   const resolved = resolveCommand(tokens);
   const { position, name, args, viaStdin } = resolved;
   const shell = shellPayload(name, args);
+  const first = rawTokens[0];
+  const definition = first?.type === "word" && rawTokens.some((token) => token.type === "group" && token.kind === "brace") &&
+    (first.value === "function" || (rawTokens[1]?.type === "group" && rawTokens[1].content.trim() === ""));
+  if (definition) {
+    const functionName = first.value === "function" ? rawTokens[1]?.value : first.value;
+    if (identifier(functionName || "")) scope.functions.add(functionName);
+  } else if (scope.functions.has(name) || position.command?.literal === false) {
+    // A local function or dynamic command can write the calling shell's vars.
+    scope.candidates.clear();
+  }
   // Nested programs run wherever they appear, so recurse into every one.
   for (const token of rawTokens) {
     if (typeof token.heredoc === "string" && !token.heredocQuoted && !(shell.kind === "stdin" && token.fd === 0 && !resolved.wrapperPayloads.length)) {
@@ -274,34 +316,55 @@ function analyzeNode(rawTokens, analysis, depth, source = "argv") {
       const word = { value: "", subs: [], literal: true };
       lexer.readDoubleQuoted(word, true);
       if (lexer.error && mentionsSignalTool(token.heredoc)) analysis.unclassifiable = true;
-      for (const sub of word.subs) analyzeProgram(sub.content, analysis, depth + 1);
+      for (const sub of word.subs) {
+        if (sub.content.startsWith("(")) scope.candidates.clear();
+        else analyzeProgram(sub.content, analysis, depth + 1, scope);
+      }
     }
-    if (token.type === "group") analyzeProgram(token.content, analysis, depth + 1);
+    if (token.type === "group") {
+      // The existing lexer represents ((...)) as a nested parenthesis group.
+      // Arithmetic can write indirectly, so none of the old bindings survive.
+      if (token.kind === "subshell" && token.content.startsWith("(")) scope.candidates.clear();
+      else {
+        const executedGroup = rawTokens[0] === token;
+        analyzeProgram(token.content, analysis, depth + 1, executedGroup ? scope : null, executedGroup && token.kind === "brace");
+      }
+    }
     if (token.type === "word") {
-      for (const substitution of token.subs) analyzeProgram(substitution.content, analysis, depth + 1);
+      for (const substitution of token.subs) {
+        if (substitution.content.startsWith("(")) scope.candidates.clear();
+        else analyzeProgram(substitution.content, analysis, depth + 1, scope);
+      }
+      if (/\$\{[^}]*[:+?]?=/.test(token.value)) scope.candidates.clear();
     }
   }
 
   const head = tokens.find((token) => token.type === "word");
   if (head && !head.quoted && (head.value === "for" || head.value === "select")) {
     const variable = tokens.filter((token) => token.type === "word")[1];
-    if (variable && identifier(variable.value)) analysis.disqualified.add(variable.value);
+    if (variable && identifier(variable.value)) scope.disqualified.add(variable.value);
     return;
   }
 
-  for (const word of position.words.slice(0, position.prefixAssignments)) recordAssignment(analysis, word);
+  // Prefix assignments on a command are temporary and its operands expand
+  // before those assignments take effect. Only assignment-only nodes prove a
+  // subsequent use in this shell.
+  if (!name) {
+    for (const word of position.words.slice(0, position.prefixAssignments)) recordAssignment(scope, word);
+  }
   if (resolved.wrapperPayloads.length) {
-    analyzeSplitPayload(resolved.wrapperPayloads[0], analysis, depth, viaStdin ? "stdin" : source, rawTokens);
+    analyzeSplitPayload(resolved.wrapperPayloads[0], analysis, depth, viaStdin ? "stdin" : source, rawTokens, newScope(scope.text, scope));
     return;
   }
   if (!name) return;
 
-  if (name === "read") analysis.disqualified.add("REPLY");
-  if (name === "mapfile" || name === "readarray") analysis.disqualified.add("MAPFILE");
+  if (["let", "unset", "read", "mapfile", "readarray", "getopts", "declare", "local", "export", "typeset", "readonly", "source", "."].includes(name)) scope.candidates.clear();
+  if (name === "read") scope.disqualified.add("REPLY");
+  if (name === "mapfile" || name === "readarray") scope.disqualified.add("MAPFILE");
   if (["declare", "local", "export", "typeset", "readonly", "read", "mapfile", "readarray", "getopts", "let"].includes(name)) {
     for (const word of args) {
       const bound = word.value.match(/^([A-Za-z_][A-Za-z0-9_]*)/);
-      if (bound) analysis.disqualified.add(bound[1]);
+      if (bound) scope.disqualified.add(bound[1]);
     }
   }
   if (name === "printf") {
@@ -309,7 +372,8 @@ function analyzeNode(rawTokens, analysis, depth, source = "argv") {
       const value = args[i].value;
       const target = value === "-v" ? args[i + 1]?.value : (value.startsWith("-v") ? value.slice(2) : "");
       const bound = target?.match(/^([A-Za-z_][A-Za-z0-9_]*)/);
-      if (bound) analysis.disqualified.add(bound[1]);
+      if (bound) scope.disqualified.add(bound[1]);
+      else if (target) scope.candidates.clear();
     }
   }
 
@@ -323,14 +387,18 @@ function analyzeNode(rawTokens, analysis, depth, source = "argv") {
       if (token.value === "<<<" && tokens[i + 1]?.type === "word") analyzePayload([tokens[i + 1]], analysis, depth);
     }
   }
-  if (name === "eval" && args.length > 0) analyzePayload(args, analysis, depth);
+  if (name === "eval" && args.length > 0) {
+    if (args.some((word) => !word.literal || word.subs.length || word.unquotedExpansion)) scope.candidates.clear();
+    analyzePayload(args, analysis, depth, scope, true);
+  }
   if (name === "trap") {
     const payload = args.find((word) => !word.value.startsWith("-"));
     if (payload) analyzePayload([payload], analysis, depth);
+    scope.candidates.clear();
   }
   if (name === "find") recordFindExec(analysis, args, depth);
 
-  recordSignalSend(analysis, name, args, viaStdin ? "stdin" : source);
+  recordSignalSend(analysis, name, args, viaStdin ? "stdin" : source, scope);
 }
 
 // ---------------------------------------------------------------------------
@@ -527,7 +595,6 @@ function decision(command, scope = "") {
   if (analysis.unclassifiable) return deny("signal-unclassifiable");
   if (analysis.sends.length === 0) return { decision: "allow" };
 
-  const childPidVars = childPidVariables(command, analysis);
   const checks = [];
   let staticDeny = null;
   for (const send of analysis.sends) {
@@ -542,7 +609,7 @@ function decision(command, scope = "") {
       continue;
     }
     for (const operand of parsed.operands) {
-      const classified = classifyOperand(operand, childPidVars);
+      const classified = classifyOperand(operand, send.childPidVars);
       if (classified.kind === "broadcast") staticDeny ||= deny("signal-broadcast");
       else if (classified.kind === "unprovable") staticDeny ||= deny("signal-unprovable-target");
       else if (classified.kind === "pidfile" && command.split(path.basename(classified.path)).length !== 2) staticDeny ||= deny("signal-unprovable-target");
