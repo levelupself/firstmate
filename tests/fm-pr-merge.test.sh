@@ -1783,8 +1783,8 @@ test_head_bound_merge_unchanged_success() {
     > "$case_dir/out" 2> "$case_dir/err" || fail "unchanged-head: $(cat "$case_dir/err")"
   assert_grep 'match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
     "$case_dir/gh-native.log" 'unchanged-head: native merge did not carry checked head'
-  assert_grep '^aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$' "$case_dir/checked-heads" \
-    'unchanged-head: green evidence was not read for immutable A'
+  grep -qxF aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$case_dir/checked-heads" \
+    || fail 'unchanged-head: green evidence was not read for immutable A'
   pass 'unchanged head A merges with its checked SHA as the forge precondition'
 }
 
