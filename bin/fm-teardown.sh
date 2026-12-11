@@ -59,11 +59,11 @@
 # captain's active tab, and restore the exact response-derived pre-close tab
 # if Herdr's last-pane cleanup focuses an unrelated neighboring workspace.
 # Secondmates (kind=secondmate in meta) are retired explicitly. Normal
-# teardown refuses while their home has in-flight crewmate meta files; --force
-# is the approved discard path that prevalidates child removal targets, locks each
-# descendant home's task set before enumeration, and holds those locks through
-# child cleanup. Contention refuses the complete forced teardown before child
-# mutation. It then discards child work, kills child runtime endpoints, and removes
+# teardown locks each descendant home's task set and lifecycle before checking
+# for in-flight crewmate meta files, holding those locks through home removal.
+# --force is the approved discard path that also prevalidates child removal
+# targets and applies copy-binding to each Treehouse child in its owning home.
+# Contention refuses the complete teardown before child mutation. It then discards child work, kills child runtime endpoints, and removes
 # the retired home. Removing a leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
@@ -619,15 +619,20 @@ PROJ=$(fm_meta_get "$META" project)
 # took under this task id (pool-lease in the script header). Absent for a
 # record spawned before leases, which keeps every pre-lease path unchanged.
 POOL_LEASE_ID=$(fm_meta_get "$META" pool_lease_id)
-if grep -q '^pool_lease_id=' "$META" 2>/dev/null; then
-  case "$POOL_LEASE_ID" in
-    ''|*$'\t'*|*$'\r'*|*$'\n'*)
-      echo "REFUSED: task $ID's record binds copy ${WT:-<missing>} under a pool lease, but its recorded pool_lease_id= is not a lease bin/fm-spawn.sh could have recorded (empty, or containing a tab, CR, or LF), so the lease cannot be trusted." >&2
-      echo "Repair the pool_lease_id= line in $META from 'treehouse status --json' in ${PROJ:-<missing>} (the copy leased to task $ID), then rerun cleanup; nothing was touched. --force does not override this." >&2
-      exit 1
-      ;;
-  esac
-fi
+teardown_validate_pool_lease() {
+  if grep -q '^pool_lease_id=' "$META" 2>/dev/null; then
+    case "$POOL_LEASE_ID" in
+      ''|*$'\t'*|*$'\r'*|*$'\n'*)
+        echo "REFUSED: task $ID's record binds copy ${WT:-<missing>} under a pool lease, but its recorded pool_lease_id= is not a lease bin/fm-spawn.sh could have recorded (empty, or containing a tab, CR, or LF), so the lease cannot be trusted." >&2
+        echo "Repair the pool_lease_id= line in $META from 'treehouse status --json' in ${PROJ:-<missing>} (the copy leased to task $ID), then rerun cleanup; nothing was touched. --force does not override this." >&2
+        return 1
+        ;;
+    esac
+  fi
+  return 0
+}
+teardown_validate_pool_lease || exit 1
+
 T_ORCA=
 [ "$BACKEND" != orca ] || T_ORCA=$T
 if [ "${FM_TEARDOWN_GUARD_DONE:-0}" != 1 ]; then
@@ -1745,6 +1750,25 @@ teardown_copy_binding_check() {
   return 0
 }
 
+# Apply the direct-task copy decision in the child's own home. Dynamic locals
+# keep its metadata, sibling bindings and allocation ledger separate from the
+# retiring parent, including when the two homes reuse a task id.
+TEARDOWN_CHILD_COPY_RECORDS_ONLY=0
+teardown_child_copy_binding_check() {  # <home> <meta>
+  local home=$1 META=$2 ID STATE WT PROJ POOL_LEASE_ID
+  local TEARDOWN_COPY_RECORDS_ONLY=0
+  local -x FM_HOME=$1 FM_DATA_OVERRIDE="$1/data" FM_STATE_OVERRIDE="$1/state"
+  ID=$(basename "$META" .meta)
+  STATE="$home/state"
+  WT=$(meta_value "$META" worktree)
+  PROJ=$(meta_value "$META" project)
+  POOL_LEASE_ID=$(meta_value "$META" pool_lease_id)
+  TEARDOWN_CHILD_COPY_RECORDS_ONLY=0
+  teardown_validate_pool_lease || return 1
+  teardown_copy_binding_check || return 1
+  TEARDOWN_CHILD_COPY_RECORDS_ONLY=$TEARDOWN_COPY_RECORDS_ONLY
+}
+
 # Fix 1 (see script header): does the active-or-most-recent no-mistakes run in
 # worktree $1 belong to THIS task, and is it parked at a gate awaiting an agent
 # that is about to be removed? Prints nothing; returns 0 only on a genuine
@@ -2443,19 +2467,19 @@ collect_descendant_task_locks() {
   local -a child_ids
   sub_state="$home/state"
   if [ -L "$sub_state" ]; then
-    echo "REFUSED: secondmate home $home has a symbolic-link state path at $sub_state; forced teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $home has a symbolic-link state path at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   if [ -e "$sub_state" ] && [ ! -d "$sub_state" ]; then
-    echo "REFUSED: secondmate home $home has a non-directory state path at $sub_state; forced teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $home has a non-directory state path at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   if ! mkdir -p -- "$sub_state"; then
-    echo "REFUSED: secondmate home $home state directory could not be established at $sub_state; forced teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $home state directory could not be established at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   if [ -L "$sub_state" ] || [ ! -d "$sub_state" ]; then
-    echo "REFUSED: secondmate home $home state path is not a safe directory at $sub_state; forced teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $home state path is not a safe directory at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   # Freeze this home's task SET before reading it. Everything below locks the
@@ -2465,11 +2489,11 @@ collect_descendant_task_locks() {
   # fm_task_set_lock_path owns why). Taken per home, parent before child, and
   # held until this teardown exits.
   task_set_lock=$(fm_task_set_lock_path "$sub_state") || {
-    echo "REFUSED: secondmate home $home has an invalid task-set lock path; forced teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $home has an invalid task-set lock path; teardown changed nothing" >&2
     return 1
   }
   if ! fm_lock_try_acquire "$task_set_lock"; then
-    echo "REFUSED: secondmate home $home is publishing a task right now (task-set lock is held); forced teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $home is publishing a task right now (task-set lock is held); teardown changed nothing" >&2
     return 1
   fi
   DESCENDANT_LOCK_PATHS+=("$task_set_lock")
@@ -2519,27 +2543,27 @@ preflight_descendant_task_locks() {
     meta="$state/$task_id.meta"
     control_lock="$state/.control-$task_id.lock"
     meta_lock=$(fm_meta_lock_path "$meta") || {
-      echo "REFUSED: descendant task $task_id has an invalid metadata lock path; forced teardown changed nothing" >&2
+      echo "REFUSED: descendant task $task_id has an invalid metadata lock path; teardown changed nothing" >&2
       return 1
     }
     if ! fm_lock_try_acquire "$control_lock"; then
-      echo "REFUSED: descendant task $task_id has a lifecycle action in flight (control lock is held); forced teardown changed nothing" >&2
+      echo "REFUSED: descendant task $task_id has a lifecycle action in flight (control lock is held); teardown changed nothing" >&2
       return 1
     fi
     DESCENDANT_LOCK_PATHS+=("$control_lock")
     if ! fm_lock_try_acquire "$meta_lock"; then
-      echo "REFUSED: descendant task $task_id has a metadata update in flight (metadata lock is held); forced teardown changed nothing" >&2
+      echo "REFUSED: descendant task $task_id has a metadata update in flight (metadata lock is held); teardown changed nothing" >&2
       return 1
     fi
     DESCENDANT_LOCK_PATHS+=("$meta_lock")
     [ -f "$meta" ] || {
-      echo "REFUSED: descendant task $task_id changed while forced teardown acquired its locks; forced teardown changed nothing" >&2
+      echo "REFUSED: descendant task $task_id changed while teardown acquired its locks; teardown changed nothing" >&2
       return 1
     }
     kind=$(meta_value "$meta" kind)
     [ -n "$kind" ] || kind=ship
     [ "$kind" = "${DESCENDANT_TASK_KINDS[$i]}" ] || {
-      echo "REFUSED: descendant task $task_id changed kind while forced teardown acquired its locks; forced teardown changed nothing" >&2
+      echo "REFUSED: descendant task $task_id changed kind while teardown acquired its locks; teardown changed nothing" >&2
       return 1
     }
     if [ "$kind" = secondmate ]; then
@@ -2547,7 +2571,7 @@ preflight_descendant_task_locks() {
       child_home=$(meta_value "$meta" home)
       [ -n "$child_home" ] || child_home=$child_wt
       [ "$child_home" = "${DESCENDANT_TASK_HOMES[$i]}" ] || {
-        echo "REFUSED: descendant task $task_id changed home while forced teardown acquired its locks; forced teardown changed nothing" >&2
+        echo "REFUSED: descendant task $task_id changed home while teardown acquired its locks; teardown changed nothing" >&2
         return 1
       }
     fi
@@ -2582,6 +2606,7 @@ validate_firstmate_home_children_removal() {
     elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
       child_proj=$(meta_value "$child_meta" project)
       validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
+      teardown_child_copy_binding_check "$home" "$child_meta" || return 1
     fi
   done
 }
@@ -2737,7 +2762,7 @@ preflight_firstmate_home_herdr_children() {  # <home>
 }
 
 cleanup_firstmate_home_children() {
-  local home=$1 sub_state child_meta child_id child_t child_wt child_proj child_kind child_home child_backend child_orca_worktree_id child_return_rc child_busy_gen
+  local home=$1 sub_state child_meta child_id child_t child_wt child_proj child_kind child_home child_backend child_orca_worktree_id child_busy_gen child_records_only child_lease child_allocation_project
   sub_state="$home/state"
   [ -d "$sub_state" ] || return 0
   for child_meta in "$sub_state"/*.meta; do
@@ -2758,6 +2783,12 @@ cleanup_firstmate_home_children() {
       if [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
       fi
+    fi
+    child_records_only=0
+    child_lease=$(meta_value "$child_meta" pool_lease_id)
+    if [ "$child_kind" != secondmate ] && [ "$child_backend" != orca ]; then
+      teardown_child_copy_binding_check "$home" "$child_meta" || return 1
+      child_records_only=$TEARDOWN_CHILD_COPY_RECORDS_ONLY
     fi
     if [ -n "$child_t" ]; then
       if [ "$child_backend" = herdr ]; then
@@ -2793,20 +2824,22 @@ cleanup_firstmate_home_children() {
           "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend"
       fi
       fm_backend_remove_worktree "$child_backend" "$child_orca_worktree_id" || return 1
+    elif [ "$child_records_only" = 1 ]; then
+      : # Only this child's endpoint and records are retired; the copy is released.
     elif [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
       validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
       rm -f "$child_wt/.claude/settings.local.json" "$child_wt/.opencode/plugins/fm-turn-end.js" \
         "$child_wt/.opencode/plugins/fm-busy-state.js" \
         "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend"
       if [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
-        if teardown_treehouse_return "$child_wt" "$child_proj" "child worktree"; then
-          :
-        else
-          child_return_rc=$?
-          if [ "$child_return_rc" -eq "$TEARDOWN_TREEHOUSE_LOCK_REFUSED" ] || [ "$child_return_rc" -eq "$TEARDOWN_FOOTPRINT_REFUSED" ]; then
-            return "$child_return_rc"
-          fi
-          safe_rm_rf_child_worktree "$child_wt" "$child_proj"
+        # Never replace a pool ownership refusal (or another return failure)
+        # with raw deletion. Preserve the child's records for an honest retry.
+        teardown_treehouse_return "$child_wt" "$child_proj" "child worktree" "" "" "$child_lease" || return $?
+        if [ -n "$(meta_value "$child_meta" worktree_allocation)" ]; then
+          child_allocation_project=$(meta_value "$child_meta" allocation_project)
+          [ -n "$child_allocation_project" ] || child_allocation_project=$child_proj
+          FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_STATE_OVERRIDE="$sub_state" \
+            "$SCRIPT_DIR/fm-worktree-allocation.sh" release "$child_id" "$child_allocation_project" "$child_wt" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
         fi
       else
         safe_rm_rf_child_worktree "$child_wt" "$child_proj"
@@ -2846,11 +2879,13 @@ validate_pr_poll_cleanup "$STATE" "$ID" || exit 1
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
   validate_firstmate_home_for_removal "$HOME_PATH" "secondmate home" "$ID" >/dev/null || exit 1
+  if [ "$FORCE" = "--force" ]; then
+    validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
+  fi
   # Normal retirement must freeze unpublished children before its empty check,
   # too. Use the same parent-before-child task-set and lifecycle lock order.
   preflight_descendant_task_locks "$HOME_PATH" || exit 1
   if [ "$FORCE" = "--force" ]; then
-    validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     if [ "$BACKEND" = herdr ]; then
       teardown_herdr_preflight_target "$T" "$ID" || exit 1
