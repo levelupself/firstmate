@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Behavior tests for per-task GOTMPDIR support (fm-gotmp).
 #
-# fm-spawn gives each task a temp root /tmp/fm-<id>/ with Go's build temp nested at
-# gotmp/, exports GOTMPDIR into the crewmate pane, and records tasktmp= in the task's
-# meta. fm-teardown reads tasktmp= and removes the whole root on cleanup.
+# fm-spawn allocates and records an owned root with nested gotmp/. Cleanup
+# validates that ownership and preserves ambiguous legacy resources.
 #
 # These tests exercise fm-teardown directly as a subprocess against a fake FM_HOME/FM_ROOT
 # built so the real script resolves into it, with stub helper scripts.
@@ -19,6 +18,9 @@ export FM_GATE_REFUSE_BYPASS=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$ROOT/bin/fm-task-tmp-lib.sh"
+TEMP_CHILD=
 
 fail() {
   printf 'not ok - %s\n' "$1" >&2
@@ -32,6 +34,10 @@ pass() {
 TMP_ROOT=
 
 cleanup() {
+  if [ -n "$TEMP_CHILD" ]; then
+    kill "$TEMP_CHILD" 2>/dev/null || true
+    wait "$TEMP_CHILD" 2>/dev/null || true
+  fi
   if [ -n "${TMP_ROOT:-}" ]; then
     rm -rf "$TMP_ROOT"
   fi
@@ -82,6 +88,7 @@ make_fake_root() {
   # teardown now requires.
   ln -s "$ROOT/bin/fm-public-followup-lib.sh" "$fake/bin/fm-public-followup-lib.sh"
   ln -s "$ROOT/bin/fm-x-lib.sh" "$fake/bin/fm-x-lib.sh"
+  ln -s "$ROOT/bin/fm-task-tmp-lib.sh" "$fake/bin/fm-task-tmp-lib.sh"
   ln -s "$ROOT/bin/fm-task-meta-lock-lib.sh" "$fake/bin/fm-task-meta-lock-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-registry-lib.sh" "$fake/bin/fm-secondmate-registry-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-parent-lib.sh" "$fake/bin/fm-secondmate-parent-lib.sh"
@@ -138,11 +145,14 @@ BACKLOG
 
 test_teardown_removes_tasktmp_dir() {
   local id=td-rm-z2
-  local task_tmp="$TMP_ROOT/fm-$id"
-  mkdir -p "$task_tmp/gotmp"
+  local task_tmp fake
+  fake=$(make_fake_root "$id" "")
+  TMPDIR="$TMP_ROOT" fm_task_tmp_create "$fake" "$fake/state" "$id" || fail "fixture allocation failed"
+  task_tmp=$TASK_TMP
+  sed '/^tasktmp=/d' "$fake/state/$id.meta" > "$fake/state/new-meta"
+  mv "$fake/state/new-meta" "$fake/state/$id.meta"
+  printf 'tasktmp=%s\ntasktmp_owner=%s\n' "$task_tmp" "$TASK_TMP_OWNER" >> "$fake/state/$id.meta"
   printf 'leftover\n' > "$task_tmp/gotmp/build-artifact"
-  local fake
-  fake=$(make_fake_root "$id" "$task_tmp")
   # Sanity: dir + contents exist before teardown.
   [ -d "$task_tmp/gotmp" ] || fail "precondition: gotmp missing before teardown"
   # Run the REAL teardown against the fake root.
@@ -185,6 +195,7 @@ test_teardown_skips_gracefully_without_tasktmp() {
   # teardown now requires.
   ln -s "$ROOT/bin/fm-public-followup-lib.sh" "$fake/bin/fm-public-followup-lib.sh"
   ln -s "$ROOT/bin/fm-x-lib.sh" "$fake/bin/fm-x-lib.sh"
+  ln -s "$ROOT/bin/fm-task-tmp-lib.sh" "$fake/bin/fm-task-tmp-lib.sh"
   ln -s "$ROOT/bin/fm-task-meta-lock-lib.sh" "$fake/bin/fm-task-meta-lock-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-registry-lib.sh" "$fake/bin/fm-secondmate-registry-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-parent-lib.sh" "$fake/bin/fm-secondmate-parent-lib.sh"
@@ -240,11 +251,52 @@ test_teardown_preserves_legacy_unowned_root() {
   mkdir -p "$task_tmp/gotmp"
   printf 'other home\n' > "$task_tmp/gotmp/sentinel"
   fake=$(make_fake_root "$id" "$task_tmp")
+  ( cd "$task_tmp" && exec sleep 300 ) &
+  TEMP_CHILD=$!
+  sleep 0.2
+  kill -0 "$TEMP_CHILD" 2>/dev/null || fail "legacy fixture child did not start"
   FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" > "$TMP_ROOT/legacy.log" 2>&1 \
     || fail "teardown should retire a legacy record while preserving its ambiguous root"
   [ -f "$task_tmp/gotmp/sentinel" ] || fail "teardown deleted an unowned legacy temporary root"
+  kill -0 "$TEMP_CHILD" 2>/dev/null || fail "teardown reaped a process under an unowned legacy root"
+  kill "$TEMP_CHILD" 2>/dev/null || true
+  wait "$TEMP_CHILD" 2>/dev/null || true
+  TEMP_CHILD=
   pass "teardown preserves legacy temporary roots without ownership evidence"
 }
+
+test_teardown_refuses_wrong_or_symlinked_owner() {
+  local variant id fake task_tmp owner rc
+  for variant in token marker root marker-link home task state missing-owner; do
+    id="td-owner-$variant"
+    fake=$(make_fake_root "$id" "")
+    TMPDIR="$TMP_ROOT" fm_task_tmp_create "$fake" "$fake/state" "$id" || fail "fixture allocation failed"
+    task_tmp=$TASK_TMP
+    owner=$TASK_TMP_OWNER
+    printf 'preserve\n' > "$task_tmp/sentinel"
+    case "$variant" in
+      token) owner=00000000000000000000000000000000 ;;
+      marker) printf 'wrong\n' > "$task_tmp/.fm-task-owner" ;;
+      root) mv "$task_tmp" "$task_tmp-real"; ln -s "$task_tmp-real" "$task_tmp" ;;
+      marker-link) mv "$task_tmp/.fm-task-owner" "$task_tmp/marker-real"; ln -s marker-real "$task_tmp/.fm-task-owner" ;;
+      home) sed "s|^home=.*|home=$TMP_ROOT/another-home|" "$task_tmp/.fm-task-owner" > "$task_tmp/new-marker"; mv "$task_tmp/new-marker" "$task_tmp/.fm-task-owner" ;;
+      task) sed 's/^id=.*/id=other-task/' "$task_tmp/.fm-task-owner" > "$task_tmp/new-marker"; mv "$task_tmp/new-marker" "$task_tmp/.fm-task-owner" ;;
+      state) sed "s|^state=.*|state=$TMP_ROOT/other-state|" "$task_tmp/.fm-task-owner" > "$task_tmp/new-marker"; mv "$task_tmp/new-marker" "$task_tmp/.fm-task-owner" ;;
+      missing-owner) rm "$task_tmp/.fm-task-owner" ;;
+    esac
+    sed '/^tasktmp=/d' "$fake/state/$id.meta" > "$fake/state/new-meta"
+    mv "$fake/state/new-meta" "$fake/state/$id.meta"
+    printf 'tasktmp=%s\ntasktmp_owner=%s\n' "$task_tmp" "$owner" >> "$fake/state/$id.meta"
+    rc=0
+    FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" > "$TMP_ROOT/$variant.log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "cleanup accepted $variant ownership mismatch"
+    [ -f "$fake/state/$id.meta" ] || fail "ownership refusal lost the task record"
+    [ -f "$task_tmp/sentinel" ] || fail "ownership refusal deleted the root"
+  done
+  pass "cleanup refuses mismatched home/state/task/token/marker and symlinked allocations"
+}
+
+test_teardown_refuses_wrong_or_symlinked_owner
 
 test_teardown_preserves_legacy_unowned_root
 

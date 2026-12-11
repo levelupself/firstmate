@@ -228,7 +228,7 @@ run_spawn() {  # <case-dir> [FM_SPAWN_<name>=<value> ...] <spawn-args...>
   done
   mkdir -p "$dir/tmp"
   env -u HERDR_ENV -u TMUX -u FM_SPAWN_MAX_ACTIVE -u FM_SPAWN_MAX_LOAD -u FM_SPAWN_MIN_MEM_GB \
-    TMPDIR="$dir/tmp" PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    TMPDIR="${FM_TEST_TMPDIR:-$dir/tmp}" PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_PROC_ROOT_OVERRIDE="$dir/proc" \
     FM_BACKEND=tmux FM_SPAWN_NO_GUARD=1 FM_SPAWN_CWD_PROOF_POLLS=1 \
     "${thresholds[@]+"${thresholds[@]}"}" "$SPAWN" "$@" 2>&1
@@ -415,7 +415,7 @@ test_temp_roots_are_owned_by_home_and_reused_on_recovery() {
   /bin/sleep 0.2
   kill -0 "$TEMP_CHILD" 2>/dev/null || fail "home B fixture child did not start"
 
-  out=$(run_spawn "$a" "$id" --relaunch); rc=$?
+  out=$(FM_TEST_TMPDIR="$b/tmp" run_spawn "$a" "$id" --relaunch); rc=$?
   expect_code 0 "$rc" "home A recovery should succeed"$'\n'"$out"
   [ "$(sed -n 's/^tasktmp=//p' "$a/home/state/$id.meta")" = "$root_a" ] \
     || fail "recovery replaced home A's recorded temporary root"
@@ -423,7 +423,17 @@ test_temp_roots_are_owned_by_home_and_reused_on_recovery() {
     || fail "recovery replaced home A's temporary-root owner"
   [ "$(cat "$root_a/sentinel")" = A ] || fail "recovery lost home A's files"
   # A changed TMPDIR must not redirect recovery's already-owned root.
-  assert_grep "$root_a/gotmp" "$a/fake/literal" "recovery must export the recorded root"
+  [ "$(grep '^export GOTMPDIR=' "$a/fake/keys" | tail -1)" = "export GOTMPDIR='$root_a/gotmp'" ] \
+    || fail "recovery did not export the recorded root"
+
+  # A record borrowed from another home must never authorize recovery there.
+  cp "$a/home/state/$id.meta" "$a/original-meta"
+  sed "s|^tasktmp=.*|tasktmp=$root_b|" "$a/original-meta" > "$a/home/state/$id.meta"
+  cp "$a/home/state/$id.meta" "$a/bad-meta"
+  out=$(run_spawn "$a" "$id" --relaunch); rc=$?
+  [ "$rc" -ne 0 ] || fail "recovery accepted another home's root"
+  cmp -s "$a/bad-meta" "$a/home/state/$id.meta" || fail "refused recovery changed the recorded binding"
+  mv "$a/original-meta" "$a/home/state/$id.meta"
 
   # Keep cleanup hermetic, including the global remote-orphan sweep.
   mkdir -p "$a/code/bin"
@@ -440,7 +450,7 @@ test_temp_roots_are_owned_by_home_and_reused_on_recovery() {
     chmod +x "$a/fakebin/$tool"
   done
   out=$(env FM_ROOT_OVERRIDE="$a/code" FM_HOME="$a/home" FM_FAKE_DIR="$a/fake" FM_TEARDOWN_GUARD_DONE=1 \
-    PATH="$a/fakebin:$PATH" "$ROOT/bin/fm-teardown.sh" "$id" 2>&1); rc=$?
+    PATH="$a/fakebin:$PATH" "$a/code/bin/fm-teardown.sh" "$id" 2>&1); rc=$?
   expect_code 0 "$rc" "home A cleanup should succeed"$'\n'"$out"
   assert_absent "$root_a" "cleanup must remove home A's owned root"
   [ "$(cat "$root_b/sentinel")" = B ] || fail "home A cleanup removed home B's files"
