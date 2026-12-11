@@ -1177,6 +1177,10 @@ while [ ! -f "$TMP_ROOT/handoff.entered" ]; do
   [ "$handoff_wait" -le 180000 ] || fail "handoff lock holder never acquired the route lock"
   sleep 0.02
 done
+retirement_tmp_before=$(sed -n 's/^tasktmp=//p' "$remote_route_meta")
+retirement_owner_before=$(sed -n 's/^tasktmp_owner=//p' "$remote_route_meta")
+[ -n "$retirement_tmp_before" ] && [ -d "$retirement_tmp_before" ] \
+  && [ -n "$retirement_owner_before" ] || fail "remote respawn fixture has no recorded owned temporary root"
 rm -f "$TMUX_STATE" "$TMP_ROOT/launch.entered" "$TMP_ROOT/launch.release"
 FM_FAKE_SSH_MODE=launch-block remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate \
   > "$TMP_ROOT/spawn-retirement.out" 2>&1 &
@@ -1200,6 +1204,8 @@ if ! wait "$spawn_retirement_pid"; then
   printf 'serialized respawn output:\n%s\n' "$(cat "$TMP_ROOT/spawn-retirement.out")" >&2
   fail "serialized remote respawn failed"
 fi
+retirement_tmp_after=$(sed -n 's/^tasktmp=//p' "$remote_route_meta")
+retirement_owner_after=$(sed -n 's/^tasktmp_owner=//p' "$remote_route_meta")
 sleep 0.2
 kill -0 "$teardown_pid" 2>/dev/null || fail "remote retirement bypassed an active backlog handoff"
 touch "$TMP_ROOT/handoff.release"
@@ -1208,6 +1214,10 @@ if ! wait "$teardown_pid"; then
   printf 'serialized retirement output:\n%s\n' "$(cat "$TMP_ROOT/teardown-serialized.out")" >&2
   fail "safe remote retirement failed after handoff serialization"
 fi
+[ "$retirement_tmp_before" = "$retirement_tmp_after" ] \
+  && [ "$retirement_owner_before" = "$retirement_owner_after" ] \
+  || fail "persistent remote respawn replaced its recorded temporary allocation"
+assert_absent "$retirement_tmp_after" "remote retirement left its owned temporary root after removing the owner home"
 assert_absent "$REMOTE_HOME" "remote retirement did not remove the remote home"
 assert_absent "$PARENT/state/ios.meta" "remote retirement did not remove parent metadata"
 assert_no_grep '- ios ' "$PARENT/data/secondmates.md" "remote retirement did not remove the registry route"

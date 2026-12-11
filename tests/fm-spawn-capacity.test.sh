@@ -426,6 +426,16 @@ test_temp_roots_are_owned_by_home_and_reused_on_recovery() {
   [ "$(grep '^export GOTMPDIR=' "$a/fake/keys" | tail -1)" = "export GOTMPDIR='$root_a/gotmp'" ] \
     || fail "recovery did not export the recorded root"
 
+  # OS temporary cleanup must not force a replacement allocation on recovery.
+  rm -rf -- "$root_a"
+  out=$(run_spawn "$a" "$id" --relaunch); rc=$?
+  expect_code 0 "$rc" "a missing owned root should be restored at its recorded path"$'\n'"$out"
+  [ "$(sed -n 's/^tasktmp=//p' "$a/home/state/$id.meta")" = "$root_a" ] \
+    || fail "missing-root recovery changed the recorded path"
+  [ "$(sed -n 's/^tasktmp_owner=//p' "$a/home/state/$id.meta")" = "$owner_a" ] \
+    || fail "missing-root recovery changed the recorded allocation owner"
+  assert_present "$root_a/gotmp" "missing-root recovery did not restore its Go temp directory"
+
   # A record borrowed from another home must never authorize recovery there.
   cp "$a/home/state/$id.meta" "$a/original-meta"
   sed "s|^tasktmp=.*|tasktmp=$root_b|" "$a/original-meta" > "$a/home/state/$id.meta"

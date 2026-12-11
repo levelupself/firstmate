@@ -129,6 +129,9 @@ init_changed_fixture_repo() {
     fm-session-start.test.sh \
     fm-afk-pi-herdr-return-e2e.test.sh \
     fm-backend.test.sh \
+    fm-spawn-capacity.test.sh \
+    fm-gotmp.test.sh \
+    fm-remote-secondmate-lifecycle-e2e.test.sh \
     fm-pr-merge.test.sh \
     fm-pi-watch-extension.test.sh \
     fm-afk-return.test.sh \
@@ -147,6 +150,7 @@ init_changed_fixture_repo() {
   : >"$repo/bin/fm-supervisor-target-lib.sh"
   : >"$repo/bin/fm-crew-state.sh"
   : >"$repo/bin/fm-nm-run-lib.sh"
+  : >"$repo/bin/fm-task-tmp-lib.sh"
   : >"$repo/bin/unmapped-source.sh"
   printf '# .claude/settings.json\n# .pi/extensions/fm-primary-turnend-guard.ts\n' \
     >>"$repo/tests/fm-cd-pretool-check.test.sh"
@@ -207,6 +211,21 @@ test_changed_dependency_selection_and_unmapped_failure() {
   assert_contains "$listed" "tests/fm-fleet-snapshot-view.test.sh" "run attribution selects the rendered fleet coverage"
   git -C "$repo" add bin/fm-nm-run-lib.sh
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm nm-run-lib-change
+
+  printf '\n' >>"$repo/bin/fm-task-tmp-lib.sh"
+  if listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD 2>&1); then
+    :
+  else
+    fail "owned temp helper changes must select their consumers: $listed"
+  fi
+  local consumer
+  for consumer in fm-spawn-capacity fm-gotmp fm-teardown fm-secondmate-safety \
+    fm-remote-secondmate-lifecycle-e2e fm-backend-herdr-smoke fm-backend-cmux \
+    fm-backend-zellij fm-backend-orca fm-brief; do
+    assert_contains "$listed" "tests/$consumer.test.sh" "owned temp helper must select $consumer"
+  done
+  git -C "$repo" add bin/fm-task-tmp-lib.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm task-tmp-change
 
   printf '\n' >>"$repo/.agents/skills/example/SKILL.md"
   printf '\n' >>"$repo/.claude/settings.json"
