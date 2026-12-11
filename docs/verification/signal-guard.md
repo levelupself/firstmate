@@ -77,7 +77,7 @@ ok - child PID records require preceding bindings in the signal shell and surviv
 ```
 
 The command exited zero with 23 passing test groups, including the generated Claude, OpenCode, and Pi transport checks.
-The child-PID group checks 26 denials and 10 allowed forms through the real command checker.
+The child-PID group checks 28 denials and 10 allowed forms through the real command checker.
 These are policy decisions only: submitted subshell, use-before-binding, arithmetic, conditional, asynchronous, pipeline, function, and indirect-write examples are never executed.
 Allowed forms include straight-line bind/use, shell-local bind/use, synchronous brace groups, inherited subshell bindings, and a fresh binding after arithmetic invalidation.
 The policy and transport are shared across runtime backends; these decisions do not depend on terminal or vendor output.

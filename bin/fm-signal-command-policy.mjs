@@ -104,7 +104,7 @@ function recordAssignment(scope, word) {
 
 function childPidVariables({ text: command, candidates, disqualified }) {
   return new Set([...candidates].filter((name) => {
-    if (disqualified.has(name)) return false;
+    if (disqualified.has("*") || disqualified.has(name)) return false;
     const assignments = [...command.matchAll(new RegExp(name + "\\+?=", "g"))];
     return assignments.every((match) => match[0] === name + "=" &&
       /^(?:"\$(?:!|\{!\})"|'\$(?:!|\{!\})'|\$(?:!|\{!\}))(?=$|[\s;&|()<>])/.test(command.slice(match.index + match[0].length)));
@@ -283,6 +283,7 @@ function analyzeProgram(text, analysis, depth = 0, parent = null, shared = false
     analyzeNode(node, analysis, depth, current);
     if (conditional && !isolated) {
       for (const name of current.functions) scope.functions.add(name);
+      if (current.disqualified.has("*")) scope.disqualified.add("*");
       for (const name of scope.candidates) {
         if (!current.candidates.has(name) || current.disqualified.has(name)) scope.candidates.delete(name);
       }
@@ -300,8 +301,8 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
   const { position, name, args, viaStdin } = resolved;
   const shell = shellPayload(name, args);
   const first = rawTokens[0];
-  const definition = first?.type === "word" && rawTokens.some((token) => token.type === "group" && token.kind === "brace") &&
-    (first.value === "function" || (rawTokens[1]?.type === "group" && rawTokens[1].content.trim() === ""));
+  const definition = first?.type === "word" &&
+    (first.value === "function" || (rawTokens[1]?.type === "group" && rawTokens[1].kind === "subshell" && rawTokens[1].content.trim() === ""));
   if (definition) {
     const functionName = first.value === "function" ? rawTokens[1]?.value : first.value;
     if (identifier(functionName || "")) scope.functions.add(functionName);
@@ -359,6 +360,9 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
   if (!name) return;
 
   if (["let", "unset", "read", "mapfile", "readarray", "getopts", "declare", "local", "export", "typeset", "readonly", "source", "."].includes(name)) scope.candidates.clear();
+  // A nameref can redirect a later apparently unrelated assignment or builtin
+  // write. Keep variable proofs unavailable in that ambiguous shell scope.
+  if (["declare", "local", "typeset"].includes(name) && args.some((word) => /^-[^-]*n/.test(word.value))) scope.disqualified.add("*");
   if (name === "read") scope.disqualified.add("REPLY");
   if (name === "mapfile" || name === "readarray") scope.disqualified.add("MAPFILE");
   if (["declare", "local", "export", "typeset", "readonly", "read", "mapfile", "readarray", "getopts", "let"].includes(name)) {
