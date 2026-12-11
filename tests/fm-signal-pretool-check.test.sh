@@ -619,13 +619,26 @@ test_child_pid_scope_order_and_writes() {
     'sleep 30 & pid=$!; pid=$PPID; (kill "$pid")' \
     'sleep 30 & pid=$!; pid=$PPID; { kill "$pid"; }' \
     'sleep 30 & pid=$!; pid=$PPID; eval '\''kill "$pid"'\''' \
-    'trap '\''((pid++))'\'' DEBUG; sleep 30 & pid=$!; kill "$pid"'; do
+    'trap '\''((pid++))'\'' DEBUG; sleep 30 & pid=$!; kill "$pid"' \
+    '((x=$(kill "$PPID")))' \
+    'echo $(( $(kill "$PPID") + 1 ))' \
+    $'cat <<EOF\n$(( $(kill "$PPID") + 1 ))\nEOF' \
+    'sleep 30 & pid=$!; pid[0]=1; kill "$pid"' \
+    'echo $(( $(sleep 30 & pid=$!) + 1 )); kill "$pid"' \
+    'p"id"=$!; kill "$pid"' \
+    '(sleep 30 & pid=$!); p"id"=$!; kill "$pid"' \
+    'pid\=$!; kill "$pid"'; do
     actual=$(check "$cmd")
     if [ "$actual" != "2 signal-unprovable-target" ]; then
       printf 'binding regression: %s: expected denial, got %s\n' "$cmd" "$actual" >&2
       failures=$((failures + 1))
     fi
   done
+  actual=$(check '((x=$(pkill -f service)))')
+  if [ "$actual" != "2 signal-by-name" ]; then
+    printf 'arithmetic signal discovery: expected by-name denial, got %s\n' "$actual" >&2
+    failures=$((failures + 1))
+  fi
   [ "$failures" -eq 0 ] || fail "child PID scope/order/write regressions: $failures unsafe decisions"
   for cmd in \
     'sleep 30 & pid=$!; kill "$pid"' \
@@ -637,10 +650,15 @@ test_child_pid_scope_order_and_writes() {
     'sleep 30 & pid=$!; ((pid++)); kill "$!"' \
     'sleep 30 & pid=${!}; kill "${pid}"' \
     'sleep 30 & pid="$!"; kill "$pid"' \
-    "sh -c 'sleep 30 & pid=\$!; kill \"\$pid\"'"; do
+    "sh -c 'sleep 30 & pid=\$!; kill \"\$pid\"'" \
+    '((x=$(kill -0 "$PPID")))' \
+    'echo $(( $(kill -0 "$PPID") + 1 ))' \
+    $'cat <<\'EOF\'\n$(( $(kill "$PPID") + 1 ))\nEOF' \
+    'sleep 30 & pid=$!; printf "%s" *.txt; kill "$pid"' \
+    'echo $(( $(sleep 30 & pid=$!; kill "$pid"; echo 1) + 1 ))'; do
     expect_line "$(check "$cmd")" "0 " "same-shell child PID bind/use remains allowed: $cmd"
   done
-  pass "child PID records require preceding bindings in the signal shell and survive no writes"
+  pass "child PID records are scoped, ordered, and invalidated by writes; nested signals stay inspected"
 }
 
 
