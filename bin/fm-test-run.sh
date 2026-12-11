@@ -1103,6 +1103,11 @@ families_for_changed_path() {
       printf '%s\n' pure-contract-unit
       printf '%s\n' live-harness-optin
       ;;
+    bin/fm-task-tmp-lib.sh)
+      # Shared allocation/recovery and retirement across every spawn backend.
+      printf '%s\n' backend-dispatch pure-contract-unit pr-forge session-bootstrap \
+        secondmate real-herdr-gated cmux zellij orca
+      ;;
     bin/fm-spawn.sh|bin/fm-send.sh|bin/fm-harness.sh|\
     bin/fm-peek.sh|bin/fm-composer*)
       printf '%s\n' backend-dispatch

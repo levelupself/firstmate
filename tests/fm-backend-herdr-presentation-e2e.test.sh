@@ -489,6 +489,8 @@ normalize_meta() {  # <meta>
     -e 's|^herdr_pane_id=.*$|herdr_pane_id=<herdr-container-id>|' \
     -e 's|^worktree_allocation=.*$|worktree_allocation=<allocation-lifecycle>|' \
     -e 's|^pool_lease_id=.*$|pool_lease_id=<pool-lease>|' \
+    -e 's|^tasktmp=.*$|tasktmp=<temp-allocation>|' \
+    -e 's|^tasktmp_owner=.*$|tasktmp_owner=<temp-allocation-owner>|' \
     -e 's|^spawned_at=.*$|spawned_at=<spawn-timestamp>|' \
     -e 's|^incarnation_at=.*$|incarnation_at=<incarnation-timestamp>|' \
     -e 's|^spawn_gen=.*$|spawn_gen=<spawn-incarnation>|' \
@@ -804,7 +806,7 @@ PROJECTION_ORDER_START=$(log_line_count)
 normalize_meta "$OFF_META" > "$TMP_ROOT/off.meta.normalized"
 normalize_meta "$ON_META" > "$TMP_ROOT/on.meta.normalized"
 cmp -s "$TMP_ROOT/off.meta.normalized" "$TMP_ROOT/on.meta.normalized" \
-  || fail "metadata changed beyond Herdr container IDs between opted-out and projected paths"
+  || fail "metadata differs beyond expected per-spawn identities between opted-out and projected paths"
 
 # Two real primary spawns begin concurrently.
 # The fresh-spawn task-set lock may fail closed for one while the other

@@ -546,7 +546,7 @@ console.log(row[row.indexOf('--text')+1])
 NODE
   ) || fail 'Orca did not deliver a stamped launch'
   fm_assert_claude_launch "$launch" "$FB/claude" "$wt" "$data" "$id" "$CASE_DIR/claude"
-  rm -rf "/tmp/fm-$id"
+  rm -rf -- "$task_tmp"
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
 }
 

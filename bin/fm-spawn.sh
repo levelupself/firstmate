@@ -161,8 +161,8 @@
 #   pane shell before the launch command, through the same channel that ships
 #   GOTMPDIR, so the agent and every child process inherit it identically.
 #   The tasktmp=/tasktmp_owner= allocation and recovery/cleanup ownership
-#   contract is owned by bin/fm-task-tmp-lib.sh. An
-#   isolated copy does not inherit the ambient variables an ordinary pooled
+#   contract is owned by bin/fm-task-tmp-lib.sh.
+#   An isolated copy does not inherit the ambient variables an ordinary pooled
 #   copy happens to see, and a like-for-like comparison needs every arm to get
 #   the same environment mechanically rather than by a line in its brief. Blank
 #   lines and # comments are ignored; any other line must be KEY=VALUE with KEY
@@ -1140,7 +1140,7 @@ spawn_abort_cleanup() {
   if [ "$status" -ne 0 ] && [ "$TASK_TMP_NEW" = 1 ] \
      && { [ "$(fm_meta_get "$STATE/$ID.meta" tasktmp)" != "$TASK_TMP" ] \
        || [ "$(fm_meta_get "$STATE/$ID.meta" tasktmp_owner)" != "$TASK_TMP_OWNER" ]; }; then
-    if fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$FM_HOME" "$STATE" "$ID"; then
+    if fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$TASK_TMP_HOME" "$TASK_TMP_STATE" "$ID"; then
       rm -rf -- "$TASK_TMP" || echo "warning: could not remove unrecorded temporary root '$TASK_TMP' after the failed spawn" >&2
     else
       echo "warning: preserving temporary root '$TASK_TMP' after its ownership could not be verified" >&2
@@ -3710,21 +3710,19 @@ if [ "$STAMP_TASK" -eq 1 ]; then
   SPAWNED_AT=$(node "$FM_ROOT/bin/fm-task-session.mjs" init "$ID" "$SPAWNED_AT") || exit 1
 fi
 
-# Allocate once per task, then carry the recorded owner across recoveries.
-# Legacy roots have no ownership proof: preserve them and record a new private
-# allocation rather than continuing to share another home's GOTMPDIR.
-TASK_TMP=
-TASK_TMP_OWNER=
-if [ "$RECOVERY" -eq 1 ]; then
-  TASK_TMP=$(fm_meta_get "$RELAUNCH_META" tasktmp)
-  TASK_TMP_OWNER=$(fm_meta_get "$RELAUNCH_META" tasktmp_owner)
-fi
-if [ -n "$TASK_TMP_OWNER" ]; then
-  fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$FM_HOME" "$STATE" "$ID" || {
-    echo "error: cannot verify the recorded temporary-root owner for $ID; preserving it and refusing recovery" >&2
+# Keep the recorded allocation across explicit recovery and fresh-interface
+# retries of a persistent task. Legacy roots have no ownership proof: preserve
+# them and record a private allocation rather than sharing another home's temp.
+TASK_TMP_META="$STATE/$ID.meta"
+[ "$RECOVERY" -eq 0 ] || TASK_TMP_META=$RELAUNCH_META
+TASK_TMP=$(fm_meta_get "$TASK_TMP_META" tasktmp)
+TASK_TMP_OWNER=$(fm_meta_get "$TASK_TMP_META" tasktmp_owner)
+if [ -n "$TASK_TMP" ] && [ -n "$TASK_TMP_OWNER" ]; then
+  fm_task_tmp_context "$FM_HOME" "$STATE" || exit 1
+  fm_task_tmp_recover "$TASK_TMP" "$TASK_TMP_OWNER" "$TASK_TMP_HOME" "$TASK_TMP_STATE" "$ID" || {
+    echo "error: cannot restore or verify the recorded temporary-root owner for $ID; preserving it and refusing launch" >&2
     exit 1
   }
-  mkdir -p "$TASK_TMP/gotmp"
 else
   [ -z "$TASK_TMP" ] || echo "notice: preserving unowned legacy temporary root '$TASK_TMP'; allocating a private root for $ID" >&2
   fm_task_tmp_create "$FM_HOME" "$STATE" "$ID" || exit 1

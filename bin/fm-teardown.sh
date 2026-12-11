@@ -645,11 +645,18 @@ if [ -n "$TASK_TMP" ] && [ -z "$TASK_TMP_OWNER" ]; then
   echo "warning: preserving unowned legacy temporary root '$TASK_TMP' for $ID" >&2
   TASK_TMP=
 fi
+# Retirement can remove the owner home/route before the final root deletion.
+if [ -n "$TASK_TMP" ]; then
+  fm_task_tmp_context "$FM_HOME" "$STATE" || exit 1
+fi
 validate_task_tmp_owner() {
   [ -n "$TASK_TMP" ] || return 0
   # A removed root needs no reaping/deletion. A dangling symlink still refuses.
-  if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then return 0; fi
-  fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$FM_HOME" "$STATE" "$ID" || {
+  if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
+    TASK_TMP=
+    return 0
+  fi
+  fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$TASK_TMP_HOME" "$TASK_TMP_STATE" "$ID" || {
     echo "REFUSED: cannot verify temporary-root ownership for $ID; preserving '$TASK_TMP'" >&2
     return 1
   }
