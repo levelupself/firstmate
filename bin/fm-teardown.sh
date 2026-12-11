@@ -59,10 +59,11 @@
 # captain's active tab, and restore the exact response-derived pre-close tab
 # if Herdr's last-pane cleanup focuses an unrelated neighboring workspace.
 # Secondmates (kind=secondmate in meta) are retired explicitly. Normal
-# teardown locks each descendant home's task set and lifecycle before checking
-# for in-flight crewmate meta files, holding those locks through home removal.
-# --force is the approved discard path that also prevalidates child removal
-# targets and applies copy-binding to each Treehouse child in its owning home.
+# teardown freezes the home's child task set before checking for in-flight
+# crewmate meta files, holding the lock through home removal. --force is the
+# approved discard path that prevalidates child removal targets, locks each
+# descendant task set and lifecycle, and applies copy-binding to each Treehouse
+# child in its owning home.
 # Contention refuses the complete teardown before child mutation. Forced
 # teardown then discards child work, kills child runtime endpoints, and removes
 # the retired home. Removing a leased home releases its durable treehouse lease so the pool slot is freed,
@@ -2463,41 +2464,43 @@ preflight_firstmate_home_process_event_tree() {
   preflight_firstmate_home_process_events "$home" "$label"
 }
 
-collect_descendant_task_locks() {
-  local home=$1 sub_state child_meta child_id child_kind child_wt child_home task_set_lock
-  local -a child_ids
-  sub_state="$home/state"
+freeze_firstmate_home_task_set() {
+  local retiring_home=$1 sub_state task_set_lock
+  sub_state="$retiring_home/state"
   if [ -L "$sub_state" ]; then
-    echo "REFUSED: secondmate home $home has a symbolic-link state path at $sub_state; teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $retiring_home has a symbolic-link state path at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   if [ -e "$sub_state" ] && [ ! -d "$sub_state" ]; then
-    echo "REFUSED: secondmate home $home has a non-directory state path at $sub_state; teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $retiring_home has a non-directory state path at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   if ! mkdir -p -- "$sub_state"; then
-    echo "REFUSED: secondmate home $home state directory could not be established at $sub_state; teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $retiring_home state directory could not be established at $sub_state; teardown changed nothing" >&2
     return 1
   fi
   if [ -L "$sub_state" ] || [ ! -d "$sub_state" ]; then
-    echo "REFUSED: secondmate home $home state path is not a safe directory at $sub_state; teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $retiring_home state path is not a safe directory at $sub_state; teardown changed nothing" >&2
     return 1
   fi
-  # Freeze this home's task SET before reading it. Everything below locks the
-  # tasks that exist right now, but the later cleanup re-enumerates, so without
-  # this a fresh spawn could publish a record into the gap and be mutated
-  # without ever having been lifecycle-locked (bin/fm-wake-lib.sh's
-  # fm_task_set_lock_path owns why). Taken per home, parent before child, and
-  # held until this teardown exits.
+  # Freeze membership before an empty check or descendant enumeration. Taken
+  # parent before child and held until exit; fm_task_set_lock_path owns why.
   task_set_lock=$(fm_task_set_lock_path "$sub_state") || {
-    echo "REFUSED: secondmate home $home has an invalid task-set lock path; teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $retiring_home has an invalid task-set lock path; teardown changed nothing" >&2
     return 1
   }
   if ! fm_lock_try_acquire "$task_set_lock"; then
-    echo "REFUSED: secondmate home $home is publishing a task right now (task-set lock is held); teardown changed nothing" >&2
+    echo "REFUSED: secondmate home $retiring_home is publishing a task right now (task-set lock is held); teardown changed nothing" >&2
     return 1
   fi
   DESCENDANT_LOCK_PATHS+=("$task_set_lock")
+}
+
+collect_descendant_task_locks() {
+  local home=$1 sub_state child_meta child_id child_kind child_wt child_home
+  local -a child_ids
+  sub_state="$home/state"
+  freeze_firstmate_home_task_set "$home" || return 1
   child_ids=()
   for child_meta in "$sub_state"/*.meta; do
     [ -e "$child_meta" ] || continue
@@ -2882,16 +2885,16 @@ if [ "$KIND" = secondmate ]; then
   validate_firstmate_home_for_removal "$HOME_PATH" "secondmate home" "$ID" >/dev/null || exit 1
   if [ "$FORCE" = "--force" ]; then
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
-  fi
-  # Normal retirement must freeze unpublished children before its empty check,
-  # too. Use the same parent-before-child task-set and lifecycle lock order.
-  preflight_descendant_task_locks "$HOME_PATH" || exit 1
-  if [ "$FORCE" = "--force" ]; then
+    preflight_descendant_task_locks "$HOME_PATH" || exit 1
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     if [ "$BACKEND" = herdr ]; then
       teardown_herdr_preflight_target "$T" "$ID" || exit 1
     fi
     preflight_firstmate_home_herdr_children "$HOME_PATH" || exit 1
+  else
+    # Normal retirement only needs the owning home's membership lock: any
+    # existing child causes refusal below, without visiting that child's home.
+    freeze_firstmate_home_task_set "$HOME_PATH" || exit 1
   fi
 fi
 
