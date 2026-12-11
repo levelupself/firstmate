@@ -3058,12 +3058,33 @@ elif [ "$TEARDOWN_COPY_RECORDS_ONLY" = 1 ]; then
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
   TEARDOWN_WORKTREE_BRANCH_FOR_SAFETY=$branch
+  branch_git_dir=
   if [ "$branch" != "HEAD" ]; then
+    # Bind branch cleanup to this repository before the copy can be returned.
+    branch_git_dir=$(git -C "$WT" rev-parse --git-common-dir 2>/dev/null) || branch_git_dir=
+    case "$branch_git_dir" in
+      '') ;;
+      /*) ;;
+      *) branch_git_dir="$WT/$branch_git_dir" ;;
+    esac
+    if [ -n "$branch_git_dir" ]; then
+      branch_git_dir=$(canonical_existing_dir "$branch_git_dir") || branch_git_dir=
+    fi
     git -C "$WT" checkout --detach -q 2>/dev/null || true
   fi
-  # Remove our hook file so a reused pool worktree cannot fire signals for a dead task.
-  rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
-    "$WT/.fm-grok-turnend" "$WT/.fm-kimi-turnend"
+  # Ordinary ships keep tracked project hooks clean for the repeated proof;
+  # scouts and explicit discards retain their existing artifact removal.
+  for hook_path in .claude/settings.local.json .opencode/plugins/fm-turn-end.js \
+    .fm-grok-turnend .fm-kimi-turnend; do
+    if [ "$FORCE" != --force ] && [ "$KIND" != scout ]; then
+      tracked_hook=$(git -C "$WT" ls-files -- "$hook_path" 2>/dev/null) || {
+        echo "REFUSED: cannot inspect generated hook ownership in $WT; preserving the copy and task state." >&2
+        exit 1
+      }
+      [ -z "$tracked_hook" ] || continue
+    fi
+    rm -f "$WT/$hook_path"
+  done
   # Kills remaining processes in the worktree (including the agent), resets, returns
   # to pool. treehouse resolves the pool from the working directory, so run it from
   # the project. teardown_treehouse_return tolerates transient and stale git locks
@@ -3079,8 +3100,8 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   }
   # A failed attempt can reveal new work on retry; keep its branch until the
   # copy has actually returned, even if the first attempt detached it.
-  if [ "$branch" != "HEAD" ]; then
-    git -C "$PROJ" branch -D "$branch" >/dev/null 2>&1 || true
+  if [ "$branch" != "HEAD" ] && [ -n "$branch_git_dir" ]; then
+    git --git-dir="$branch_git_dir" branch -D "$branch" >/dev/null 2>&1 || true
   fi
 fi
 
