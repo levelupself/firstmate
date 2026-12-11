@@ -22,6 +22,11 @@
 # A gh lookup error falls back to the content check; if that is also inconclusive,
 # teardown refuses rather than risk discarding unlanded work.
 # Uncommitted changes are never landed.
+# Ordinary task safety is checked before stopping writers, again after they
+# stop and before deleting artifacts or branches, and before every return
+# attempt. A shutdown save or changed retry preserves the copy and records.
+# Untracked files are listed individually; generated Claude settings use the
+# exact Git exclusion installed by spawn, never a whole-directory exemption.
 # When an existing backlog lacks the task row, non-force cleanup additionally
 # requires an existing ship worktree's current HEAD to
 # be an ancestor of the merged PR head, or its content in the up-to-date default
@@ -1334,13 +1339,16 @@ cleanup_stale_lock_for_safety_check() {
 # Return a worktree/home via `treehouse return --force`, tolerating a transient or
 # stale git index.lock left by a killed crew process. See the script header.
 teardown_treehouse_return_attempt() {
-  local dir=$1 cd_dir=$2 prune=$3 lease_id=${4:-} lock
+  local dir=$1 cd_dir=$2 prune=$3 lease_id=${4:-} safety_check=${5:-} lock
   if [ -n "$prune" ]; then
     lock=$(worktree_git_lock_path "$dir") || return 1
     if [ -e "$lock" ]; then
       printf "fatal: Unable to create '%s': File exists.\n" "$lock" >&2
       return 128
     fi
+  fi
+  if [ -n "$safety_check" ]; then
+    "$safety_check" || return 1
   fi
   teardown_footprint_gate "$dir" || return "$TEARDOWN_FOOTPRINT_REFUSED"
   # A lease-bound copy is returned only under this task's exact lease: the
@@ -1363,7 +1371,7 @@ teardown_treehouse_return() {
 
   # Capture stdout+stderr so non-lock failures stay visible and lock failures can
   # be matched by signature even when the lock file is already gone mid-check.
-  if out=$( teardown_treehouse_return_attempt "$dir" "$cd_dir" "$prune" "$lease_id" 2>&1 ); then
+  if out=$( teardown_treehouse_return_attempt "$dir" "$cd_dir" "$prune" "$lease_id" "$post_cleanup_check" 2>&1 ); then
     [ -n "$out" ] && printf '%s\n' "$out"
     return 0
   else
@@ -1391,7 +1399,7 @@ teardown_treehouse_return() {
     echo "teardown: $label return failed with transient git lock ($lock_desc); waiting ${TREEHOUSE_RETURN_LOCK_RETRY_WAIT_SECS}s and retrying ($attempt/${max_retries})" >&2
     sleep "$TREEHOUSE_RETURN_LOCK_RETRY_WAIT_SECS"
 
-    if out=$( teardown_treehouse_return_attempt "$dir" "$cd_dir" "$prune" "$lease_id" 2>&1 ); then
+    if out=$( teardown_treehouse_return_attempt "$dir" "$cd_dir" "$prune" "$lease_id" "$post_cleanup_check" 2>&1 ); then
       [ -n "$out" ] && printf '%s\n' "$out"
       echo "teardown: $label return succeeded on retry; lock cleared on its own" >&2
       return 0
@@ -1415,13 +1423,7 @@ teardown_treehouse_return() {
     if fm_lock_is_provably_stale "$lock" "$dir" "$STALE_WORKTREE_LOCK_AGE_SECS"; then
       rm -f "$lock"
       echo "teardown: removed provably-stale git lock $lock (age >= ${STALE_WORKTREE_LOCK_AGE_SECS}s, no live holder) and retrying $label return" >&2
-      if [ -n "$post_cleanup_check" ]; then
-        if ! "$post_cleanup_check"; then
-          echo "teardown: $label return aborted after stale-lock cleanup because safety checks failed" >&2
-          return 1
-        fi
-      fi
-      if out=$( teardown_treehouse_return_attempt "$dir" "$cd_dir" "$prune" "$lease_id" 2>&1 ); then
+      if out=$( teardown_treehouse_return_attempt "$dir" "$cd_dir" "$prune" "$lease_id" "$post_cleanup_check" 2>&1 ); then
         [ -n "$out" ] && printf '%s\n' "$out"
         echo "teardown: $label return succeeded after stale-lock cleanup" >&2
         return 0
@@ -1514,7 +1516,7 @@ validate_worktree_teardown_safety() {
     return 1
   fi
 
-  if ! dirty_raw=$(git -C "$WT" status --porcelain 2>/dev/null); then
+  if ! dirty_raw=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null); then
     if worktree_safety_blocked_by_lock "uncommitted changes"; then
       return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
     fi
@@ -1522,7 +1524,7 @@ validate_worktree_teardown_safety() {
     echo "Restore the git index state, or get the captain's explicit OK to discard, then --force." >&2
     return 1
   fi
-  dirty=$(printf '%s\n' "$dirty_raw" | grep -vE '^\?\? (\.claude/|\.fm-(grok|kimi)-turnend$)' | head -1 || true)
+  dirty=$(printf '%s\n' "$dirty_raw" | grep -vE '^\?\? \.fm-(grok|kimi)-turnend$' | head -1 || true)
 
   if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --remotes -- 2>/dev/null); then
     if worktree_safety_blocked_by_lock "commits not on a remote"; then
@@ -1547,14 +1549,14 @@ validate_worktree_teardown_safety() {
     unmerged=$(printf '%s\n' "$unmerged_raw" | head -5)
     if [ -n "$dirty" ] || [ -n "$unmerged" ]; then
       echo "REFUSED: local-only worktree $WT has work not yet merged into $DEFAULT and not on any remote." >&2
-      [ -n "$dirty" ] && echo "uncommitted changes present" >&2
+      [ -n "$dirty" ] && printf 'uncommitted changes present: %s\n' "$dirty" >&2
       [ -n "$unmerged" ] && printf 'commits not yet on %s:\n%s\n' "$DEFAULT" "$unmerged" >&2
       echo "Merge the branch into local $DEFAULT first (bin/fm-merge-local.sh after the captain approves), or push to a fork/remote, or get the captain's explicit OK to discard, then --force." >&2
       return 1
     fi
   elif [ -n "$dirty" ]; then
     echo "REFUSED: worktree $WT has uncommitted changes." >&2
-    echo "uncommitted changes present" >&2
+    printf 'uncommitted changes present: %s\n' "$dirty" >&2
     echo "Commit them (or get the captain's explicit OK to discard, then --force)." >&2
     return 1
   elif [ -n "$unpushed" ]; then
@@ -2932,18 +2934,20 @@ if [ "$BACKEND" != orca ] && [ "$KIND" != secondmate ] && [ -d "$WT" ]; then
   teardown_copy_binding_check || exit 1
 fi
 
-if [ "$TEARDOWN_COPY_RECORDS_ONLY" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+validate_worktree_teardown_safety_with_lock_recovery() {
+  local safety_rc
   if validate_worktree_teardown_safety; then
-    :
+    return 0
   else
     safety_rc=$?
-    if [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ]; then
-      cleanup_stale_lock_for_safety_check "$WT" || exit 1
-      validate_worktree_teardown_safety || exit 1
-    else
-      exit 1
-    fi
   fi
+  [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ] || return "$safety_rc"
+  cleanup_stale_lock_for_safety_check "$WT" || return 1
+  validate_worktree_teardown_safety
+}
+
+if [ "$TEARDOWN_COPY_RECORDS_ONLY" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+  validate_worktree_teardown_safety_with_lock_recovery || exit 1
 fi
 
 PRESERVE_PR_POLL=0
@@ -2959,6 +2963,9 @@ backlog_refresh_reminder || exit 1
 if [ "$KIND" != secondmate ] && [ "$TEARDOWN_COPY_RECORDS_ONLY" != 1 ]; then
   conclude_task_no_mistakes_run "$WT"
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
+  # TERM handlers and concluding runs can save work after the initial proof.
+  # Repeat the complete proof before the first artifact prune or branch change.
+  validate_worktree_teardown_safety_with_lock_recovery || exit 1
 fi
 
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
@@ -3050,10 +3057,9 @@ elif [ "$TEARDOWN_COPY_RECORDS_ONLY" = 1 ]; then
   : # the copy was already returned and is no longer this task's; see teardown_copy_binding_check
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+  TEARDOWN_WORKTREE_BRANCH_FOR_SAFETY=$branch
   if [ "$branch" != "HEAD" ]; then
-    if git -C "$WT" checkout --detach -q 2>/dev/null; then
-      git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
-    fi
+    git -C "$WT" checkout --detach -q 2>/dev/null || true
   fi
   # Remove our hook file so a reused pool worktree cannot fire signals for a dead task.
   rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
@@ -3071,6 +3077,11 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
     echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
     exit 1
   }
+  # A failed attempt can reveal new work on retry; keep its branch until the
+  # copy has actually returned, even if the first attempt detached it.
+  if [ "$branch" != "HEAD" ]; then
+    git -C "$PROJ" branch -D "$branch" >/dev/null 2>&1 || true
+  fi
 fi
 
 WORKTREE_ALLOCATION=$(meta_value "$META" worktree_allocation)
