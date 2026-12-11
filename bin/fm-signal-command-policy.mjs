@@ -99,7 +99,9 @@ function newAnalysis() {
 
 function recordAssignment(scope, word) {
   const match = word.value.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
-  if (match && !word.literal && !word.subs.length && isChildPidExpansion(match[2])) scope.candidates.add(match[1]);
+  if (!match) return;
+  scope.candidates.delete(match[1]);
+  if (!word.literal && !word.subs.length && isChildPidExpansion(match[2])) scope.candidates.add(match[1]);
 }
 
 function childPidVariables({ text: command, candidates, disqualified }) {
@@ -309,6 +311,7 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
   } else if (scope.functions.has(name) || position.command?.literal === false) {
     // A local function or dynamic command can write the calling shell's vars.
     scope.candidates.clear();
+    scope.disqualified.add("*");
   }
   // Nested programs run wherever they appear, so recurse into every one.
   for (const token of rawTokens) {
@@ -392,13 +395,17 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
     }
   }
   if (name === "eval" && args.length > 0) {
-    if (args.some((word) => !word.literal || word.subs.length || word.unquotedExpansion)) scope.candidates.clear();
+    if (args.some((word) => !word.literal || word.subs.length || word.unquotedExpansion)) {
+      scope.candidates.clear();
+      scope.disqualified.add("*");
+    }
     analyzePayload(args, analysis, depth, scope, true);
   }
   if (name === "trap") {
     const payload = args.find((word) => !word.value.startsWith("-"));
     if (payload) analyzePayload([payload], analysis, depth);
     scope.candidates.clear();
+    scope.disqualified.add("*");
   }
   if (name === "find") recordFindExec(analysis, args, depth);
 
@@ -612,8 +619,11 @@ function decision(command, scope = "") {
       staticDeny ||= deny("signal-unprovable-target");
       continue;
     }
+    // Keep the existing whole-command textual reassignment backstop as well
+    // as the ordered, shell-local proof captured at this send.
+    const childPidVars = childPidVariables({ text: command, candidates: send.childPidVars, disqualified: new Set() });
     for (const operand of parsed.operands) {
-      const classified = classifyOperand(operand, send.childPidVars);
+      const classified = classifyOperand(operand, childPidVars);
       if (classified.kind === "broadcast") staticDeny ||= deny("signal-broadcast");
       else if (classified.kind === "unprovable") staticDeny ||= deny("signal-unprovable-target");
       else if (classified.kind === "pidfile" && command.split(path.basename(classified.path)).length !== 2) staticDeny ||= deny("signal-unprovable-target");
