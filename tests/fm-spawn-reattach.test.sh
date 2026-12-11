@@ -197,7 +197,7 @@ new_case() {  # <name> <id>
 
 run_reattach() {  # <case-dir> <args...>
   local dir=$1; shift
-  env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+  env TMPDIR="$dir" PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_SPAWN_NO_GUARD=1 \
     FM_FAKE_LAUNCH_FAIL="${FM_FAKE_LAUNCH_FAIL:-}" \
     FM_FAKE_ENTER_FAIL="${FM_FAKE_ENTER_FAIL:-}" \
@@ -616,6 +616,8 @@ test_launch_failure_restores_everything() {
     || fail "a failed reattach left the replacement endpoint behind"
   [ "$(cat "$retained/uncommitted.txt")" = 'must survive the rollback' ] \
     || fail "a failed reattach destroyed uncommitted work"
+  [ -z "$(find "$dir" -maxdepth 1 -type d -name 'fm-task-*' -print)" ] \
+    || fail "failed recovery leaked an unrecorded temporary allocation"
   pass "fm-spawn reattach: a failure after the endpoint exists restores the record and removes it"
 }
 
