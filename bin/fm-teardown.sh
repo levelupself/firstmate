@@ -63,7 +63,8 @@
 # for in-flight crewmate meta files, holding those locks through home removal.
 # --force is the approved discard path that also prevalidates child removal
 # targets and applies copy-binding to each Treehouse child in its owning home.
-# Contention refuses the complete teardown before child mutation. It then discards child work, kills child runtime endpoints, and removes
+# Contention refuses the complete teardown before child mutation. Forced
+# teardown then discards child work, kills child runtime endpoints, and removes
 # the retired home. Removing a leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.

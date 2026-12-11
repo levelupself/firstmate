@@ -3014,6 +3014,8 @@ test_recursive_copy_ownership() {
     childproj="$TMP_ROOT/recursive-$scenario-project"
     childwt="$TMP_ROOT/recursive-$scenario-copy"
     fm_git_worktree "$childproj" "$childwt" "fm/child"
+    # The stateful pool resets returned copies to this fetched default ref.
+    git -C "$childproj" update-ref refs/remotes/origin/main HEAD
     mkdir -p "$childwt/.claude"
     printf 'owned hook\n' > "$childwt/.claude/settings.local.json"
     printf 'new owner work\n' > "$childwt/sentinel"
