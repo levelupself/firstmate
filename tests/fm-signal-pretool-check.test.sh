@@ -584,6 +584,30 @@ test_conservative_pid_records_and_env_signal_options() {
 }
 
 
+# Decision-only: never evaluate these submitted shell programs.
+test_child_pid_scope_order_and_writes() {
+  local cmd actual failures=0
+  for cmd in \
+    '(sleep 30 & pid=$!); kill "$pid"' \
+    'kill "$pid"; sleep 30 & pid=$!' \
+    'sleep 30 & pid=$!; ((pid++)); kill "$pid"'; do
+    actual=$(check "$cmd")
+    if [ "$actual" != "2 signal-unprovable-target" ]; then
+      printf 'binding regression: %s: expected denial, got %s\n' "$cmd" "$actual" >&2
+      failures=$((failures + 1))
+    fi
+  done
+  [ "$failures" -eq 0 ] || fail "child PID scope/order/write regressions: $failures unsafe decisions"
+  for cmd in \
+    'sleep 30 & pid=$!; kill "$pid"' \
+    '(sleep 30 & pid=$!; kill "$pid")' \
+    "sh -c 'sleep 30 & pid=\$!; kill \"\$pid\"'"; do
+    expect_line "$(check "$cmd")" "0 " "same-shell child PID bind/use remains allowed: $cmd"
+  done
+  pass "child PID records require preceding bindings in the signal shell and survive no writes"
+}
+
+
 test_implicit_bindings_and_jobs_output() {
   local cmd binding
   for binding in 'read' 'read -r' 'read -p prompt' 'read -t 1'; do
@@ -830,6 +854,7 @@ EOF
   pass "pi crew spawn installs the signal guard in its per-task extension"
 }
 
+test_child_pid_scope_order_and_writes
 test_implicit_bindings_and_jobs_output
 test_unreadable_payload_fails_closed
 test_conservative_pid_records_and_env_signal_options
