@@ -1612,6 +1612,7 @@ SH
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   wait "$pid" || true
+  trap - EXIT
   assert_present "$case_dir/finished" "shutdown-$action: child did not finish saving"
   expect_code 1 "$rc" "shutdown-$action: teardown must refuse newly saved work"
   assert_grep 'saved on TERM' "$case_dir/wt/feature.txt" "shutdown-$action: saved work lost"
