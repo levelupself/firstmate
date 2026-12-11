@@ -297,6 +297,7 @@ export class Lexer {
   }
 
   readWord() {
+    const start = this.index;
     const word = { type: "word", value: "", literal: true, subs: [], quoted: false, unquotedExpansion: false };
     let consumed = false;
     while (this.index < this.source.length) {
@@ -389,6 +390,7 @@ export class Lexer {
       word.value += char;
       this.index += 1;
     }
+    if (consumed) word.raw = this.source.slice(start, this.index);
     return consumed ? word : null;
   }
 

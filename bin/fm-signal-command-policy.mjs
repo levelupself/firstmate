@@ -101,7 +101,7 @@ function recordAssignment(scope, word) {
   const match = word.value.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
   if (!match) return;
   scope.candidates.delete(match[1]);
-  if (!word.literal && !word.subs.length && isChildPidExpansion(match[2])) scope.candidates.add(match[1]);
+  if (word.raw?.startsWith(match[1] + "=") && !word.literal && !word.subs.length && isChildPidExpansion(match[2])) scope.candidates.add(match[1]);
 }
 
 function childPidVariables({ text: command, candidates, disqualified }) {
@@ -308,11 +308,10 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
   if (definition) {
     const functionName = first.value === "function" ? rawTokens[1]?.value : first.value;
     if (identifier(functionName || "")) scope.functions.add(functionName);
-  } else if (scope.functions.has(name) || position.command?.literal === false) {
-    // A local function or dynamic command can write the calling shell's vars.
-    scope.candidates.clear();
-    scope.disqualified.add("*");
   }
+  // Array assignment words are outside commandPosition's scalar assignment
+  // grammar, and their indices can write other variables through arithmetic.
+  if (/^[A-Za-z_][A-Za-z0-9_]*\[.*\]\+?=/.test(position.command?.value || "")) scope.candidates.clear();
   // Nested programs run wherever they appear, so recurse into every one.
   for (const token of rawTokens) {
     if (typeof token.heredoc === "string" && !token.heredocQuoted && !(shell.kind === "stdin" && token.fd === 0 && !resolved.wrapperPayloads.length)) {
@@ -321,26 +320,39 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
       lexer.readDoubleQuoted(word, true);
       if (lexer.error && mentionsSignalTool(token.heredoc)) analysis.unclassifiable = true;
       for (const sub of word.subs) {
-        if (sub.content.startsWith("(")) scope.candidates.clear();
-        else analyzeProgram(sub.content, analysis, depth + 1, scope);
+        if (sub.content.startsWith("(")) {
+          scope.candidates.clear();
+          analyzeProgram(sub.content, analysis, depth + 1);
+        } else analyzeProgram(sub.content, analysis, depth + 1, scope);
       }
     }
     if (token.type === "group") {
       // The existing lexer represents ((...)) as a nested parenthesis group.
       // Arithmetic can write indirectly, so none of the old bindings survive.
-      if (token.kind === "subshell" && token.content.startsWith("(")) scope.candidates.clear();
-      else {
+      // Its executable substitutions must still be inspected in fresh scopes.
+      if (token.kind === "subshell" && token.content.startsWith("(")) {
+        scope.candidates.clear();
+        analyzeProgram(token.content, analysis, depth + 1);
+      } else {
         const executedGroup = rawTokens[0] === token;
         analyzeProgram(token.content, analysis, depth + 1, executedGroup ? scope : null, executedGroup && token.kind === "brace");
       }
     }
     if (token.type === "word") {
       for (const substitution of token.subs) {
-        if (substitution.content.startsWith("(")) scope.candidates.clear();
-        else analyzeProgram(substitution.content, analysis, depth + 1, scope);
+        if (substitution.content.startsWith("(")) {
+          scope.candidates.clear();
+          analyzeProgram(substitution.content, analysis, depth + 1);
+        } else analyzeProgram(substitution.content, analysis, depth + 1, scope);
       }
       if (/\$\{[^}]*[:+?]?=/.test(token.value)) scope.candidates.clear();
     }
+  }
+
+  if (!definition && (scope.functions.has(name) || position.command?.literal === false)) {
+    // Substitutions execute before the command can change the calling shell.
+    scope.candidates.clear();
+    scope.disqualified.add("*");
   }
 
   const head = tokens.find((token) => token.type === "word");

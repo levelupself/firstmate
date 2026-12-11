@@ -64,9 +64,11 @@ A raw escape-hatch launch command and a secondmate launch carry no marker.
 | Signal `0` (`kill -0`, `kill -s 0`) and signal listings (`kill -l`) | Allowed: no signal is delivered, except that any `--timeout` disables the signal-zero exemption and requires target verification. |
 
 A child-PID variable requires a preceding plain assignment from `$!` or `${!}` in the same shell execution path, with no intervening write.
+The assignment name and `=` must be unquoted and unescaped; quoting the value remains supported.
 Subshells and substitutions cannot establish outer bindings; separate shell payloads require their own bindings.
 Conditional, asynchronous, and pipeline assignments do not establish a following unconditional binding.
-Arithmetic and unresolved write destinations invalidate the existing proof; deferred writers and namerefs make subsequent variable proofs unavailable in that scope.
+Arithmetic, array assignments, and unresolved write destinations invalidate the existing proof; deferred writers and namerefs make subsequent variable proofs unavailable in that scope.
+Executable substitutions inside arithmetic remain subject to signal checks after binding proof is invalidated.
 Binding builtins and the whole-command textual reassignment backstop remain conservative exclusions.
 
 A signal send is found at every executed command position: pipeline stages, lists, loop and conditional bodies, subshells and brace groups, command substitutions, `sh`/`bash -c` payloads, shell heredocs and here-strings, `eval` and `trap` payloads, and behind the wrappers `env`, `sudo`, `doas`, `exec`, `command`, `builtin`, `nohup`, `timeout`, `nice`, `setsid`, `stdbuf`, `ionice`, `time`, `unbuffer`, and `xargs`.
