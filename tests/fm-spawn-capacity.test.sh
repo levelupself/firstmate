@@ -425,12 +425,21 @@ test_temp_roots_are_owned_by_home_and_reused_on_recovery() {
   # A changed TMPDIR must not redirect recovery's already-owned root.
   assert_grep "$root_a/gotmp" "$a/fake/literal" "recovery must export the recorded root"
 
-  # Keep cleanup hermetic: no real pipeline, forge, or remote-job worker.
+  # Keep cleanup hermetic, including the global remote-orphan sweep.
+  mkdir -p "$a/code/bin"
+  local script
+  for script in "$ROOT"/bin/*; do ln -s "$script" "$a/code/bin/$(basename "$script")"; done
+  for tool in fm-remote-job-reap-orphans.sh fm-effort-store.sh; do
+    rm "$a/code/bin/$tool"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$a/code/bin/$tool"
+    chmod +x "$a/code/bin/$tool"
+  done
+  # No real pipeline or forge.
   for tool in no-mistakes gh-axi gh remote-job; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$a/fakebin/$tool"
     chmod +x "$a/fakebin/$tool"
   done
-  out=$(env FM_HOME="$a/home" FM_FAKE_DIR="$a/fake" FM_TEARDOWN_GUARD_DONE=1 \
+  out=$(env FM_ROOT_OVERRIDE="$a/code" FM_HOME="$a/home" FM_FAKE_DIR="$a/fake" FM_TEARDOWN_GUARD_DONE=1 \
     PATH="$a/fakebin:$PATH" "$ROOT/bin/fm-teardown.sh" "$id" 2>&1); rc=$?
   expect_code 0 "$rc" "home A cleanup should succeed"$'\n'"$out"
   assert_absent "$root_a" "cleanup must remove home A's owned root"
