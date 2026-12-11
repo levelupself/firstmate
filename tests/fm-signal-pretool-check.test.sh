@@ -590,7 +590,27 @@ test_child_pid_scope_order_and_writes() {
   for cmd in \
     '(sleep 30 & pid=$!); kill "$pid"' \
     'kill "$pid"; sleep 30 & pid=$!' \
-    'sleep 30 & pid=$!; ((pid++)); kill "$pid"'; do
+    'sleep 30 & pid=$!; ((pid++)); kill "$pid"' \
+    'sleep 30 & pid=$!; echo $((pid++)); kill "$pid"' \
+    'sleep 30 & pid=$!; echo $((++pid)); kill "$pid"' \
+    '(sleep 30 & pid=$!) & kill "$pid"' \
+    '{ sleep 30 & pid=$!; } & kill "$pid"' \
+    'echo $(sleep 30 & pid=$!); kill "$pid"' \
+    "sh -c 'sleep 30 & pid=\$!'; kill \"\$pid\"" \
+    'false && pid=$!; kill "$pid"' \
+    'true || pid=$!; kill "$pid"' \
+    'if false; then pid=$!; fi; kill "$pid"' \
+    'for x in 1; do pid=$!; done; kill "$pid"' \
+    'pid=$! | cat; kill "$pid"' \
+    'pid=$! kill "$pid"' \
+    'pid=$! echo ignored; kill "$pid"' \
+    "pid='\$!'; kill \"\$pid\"" \
+    'sleep 30 & pid=$!; unset pid; kill "$pid"' \
+    'sleep 30 & pid=$!; eval '\''((pid++))'\''; kill "$pid"' \
+    'f() { sleep 30 & pid=$!; }; kill "$pid"' \
+    'sleep 30 & pid=$!; code="((pid++))"; eval "$code"; kill "$pid"' \
+    'sleep 30 & pid=$!; target=pid; printf -v "$target" %s 1; kill "$pid"' \
+    'sleep 30 & pid=$!; declare -n alias=pid; alias=1; kill "$pid"'; do
     actual=$(check "$cmd")
     if [ "$actual" != "2 signal-unprovable-target" ]; then
       printf 'binding regression: %s: expected denial, got %s\n' "$cmd" "$actual" >&2
@@ -601,6 +621,13 @@ test_child_pid_scope_order_and_writes() {
   for cmd in \
     'sleep 30 & pid=$!; kill "$pid"' \
     '(sleep 30 & pid=$!; kill "$pid")' \
+    '{ sleep 30 & pid=$!; }; kill "$pid"' \
+    'sleep 30 & pid=$!; (kill "$pid")' \
+    'sleep 30 & pid=$!; ((pid++)); pid=$!; kill "$pid"' \
+    'sleep 30 & pid=$!; kill "$pid"; ((pid++))' \
+    'sleep 30 & pid=$!; ((pid++)); kill "$!"' \
+    'sleep 30 & pid=${!}; kill "${pid}"' \
+    'sleep 30 & pid="$!"; kill "$pid"' \
     "sh -c 'sleep 30 & pid=\$!; kill \"\$pid\"'"; do
     expect_line "$(check "$cmd")" "0 " "same-shell child PID bind/use remains allowed: $cmd"
   done
