@@ -94,6 +94,22 @@ case "${1:-} ${2:-}" in
     [ -z "${FAKE_GH_VIEW_FAIL:-}" ] || { echo "gh: pr view refused" >&2; exit 1; }
     cat "$FAKE_DIR/pr-body"
     ;;
+  "pr merge")
+    args=()
+    matched=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --match-head-commit)
+          [ "${2:-}" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] || exit 1
+          matched=1
+          shift 2
+          ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    [ "$matched" = 1 ] || exit 1
+    exec gh-axi "${args[@]}"
+    ;;
   "pr edit")
     [ -z "${FAKE_GH_EDIT_FAIL:-}" ] || { echo "gh: pr edit refused" >&2; exit 1; }
     while [ $# -gt 0 ]; do
@@ -118,6 +134,11 @@ make_fake_gh_axi() {
   cat > "$fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DIR/gh-axi.log"
+if [ "${1:-} ${2:-} ${3:-}" = 'api POST graphql' ]; then
+  printf '%s\n' 'checked_head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    'rollup_state: SUCCESS' 'check_count: 1'
+  exit 0
+fi
 case "${1:-} ${2:-}" in
   "pr checks")
     printf '%s\n' 'summary: "1 passed, 0 failed, 0 skipped, 0 pending, 1 total"'
@@ -134,7 +155,8 @@ case "${1:-} ${2:-}" in
             'merge_commit: "0123456789abcdef0123456789abcdef01234567"' 'base_ref: "main"'
         else
           printf '%s\n' 'merged: false' 'merged_at: null' 'merge_commit: null' \
-            'base_ref: "main"' 'mergeable_state: "clean"'
+            'base_ref: "main"' 'mergeable_state: "clean"' \
+            'head_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
         fi
         ;;
       /repos/o/r/compare/*) printf '%s\n' 'status: ahead' ;;

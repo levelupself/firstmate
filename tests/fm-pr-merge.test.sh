@@ -92,8 +92,12 @@ if [ "${1:-} ${2:-} ${3:-}" = 'api POST graphql' ]; then
     pending) rollup=PENDING; count=2 ;;
     absent) rollup=null; count=0 ;;
   esac
+  evidence_head=${FM_TEST_EVIDENCE_HEAD:-$head}
+  if [ "${FM_TEST_ALL_SCALARS_QUOTED:-0}" = 1 ]; then
+    evidence_head="\"$evidence_head\""
+  fi
   printf 'checked_head: %s\nrollup_state: %s\ncheck_count: %s\n' \
-    "${FM_TEST_EVIDENCE_HEAD:-$head}" "$rollup" "$count"
+    "$evidence_head" "$rollup" "$count"
   if [ "${FM_TEST_MOVE_HEAD:-}" = during-readiness ]; then
     printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
   fi
@@ -1816,6 +1820,18 @@ test_head_moves_after_readiness() {
   pass 'head movement after green evidence is rejected atomically by the forge'
 }
 
+test_quoted_checked_head_is_normalized() {
+  local case_dir rc=0
+  case_dir=$(make_case quoted-checked-head)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  FM_TEST_ALL_SCALARS_QUOTED=1 run_pr_merge "$case_dir" task-x1 \
+    https://github.com/example/repo/pull/206 > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  expect_code 0 "$rc" "quoted-checked-head: valid quoted evidence refused: $(cat "$case_dir/err")"
+  assert_grep 'match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    "$case_dir/gh-native.log" 'quoted-checked-head: decoded SHA was not bound to merge'
+  pass 'quoted immutable-head evidence is normalized before the native merge'
+}
+
 test_mismatched_check_commit_refuses() {
   local case_dir rc=0
   case_dir=$(make_case mismatched-check-commit)
@@ -1839,6 +1855,7 @@ test_done_history_revalidates_default_destination
 test_head_bound_merge_unchanged_success
 test_head_move_during_readiness_cannot_mix_evidence
 test_head_moves_after_readiness
+test_quoted_checked_head_is_normalized
 test_mismatched_check_commit_refuses
 test_captured_forge_response_confirms_already_landed_merge
 test_evidence_reader_distinguishes_missing_and_invalid_fields
