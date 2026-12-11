@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Report a GitHub PR's CI checks as exactly one of passing, failing, or ABSENT.
-# checked_head identifies the immutable commit whose complete rollup was read;
+# checked_head is a bare SHA for the immutable commit whose rollup was read;
 # it must be used as the merge's expected-head condition. Never combine checks
 # read by PR number with a head SHA obtained in a later request.
 # ABSENT means gh-axi found no registered checks and is never a passing result.
@@ -65,5 +65,6 @@ if [ "${fields[0]}" != "$CHECKED_HEAD" ]; then
 fi
 
 printf 'check_state: %s\n' "${fields[1]}"
+printf 'checked_head: %s\n' "$CHECKED_HEAD"
 printf 'mergeable_state: %s\n' "$MERGEABLE_STATE"
-printf '%s\n' "$CHECKS_OUTPUT"
+printf '%s\n' "$CHECKS_OUTPUT" | sed '/^checked_head:/d'
