@@ -1491,6 +1491,109 @@ test_dirty_worktree_refuses() {
   pass "dirty worktree is refused even when its committed work has landed (dirty always wins)"
 }
 
+# A saved command is real work even when porcelain collapses its directory.
+test_untracked_claude_command_refuses() {
+  local case_dir rc
+  case_dir=$(make_case untracked-claude-command)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  mkdir -p "$case_dir/wt/.claude/commands"
+  printf 'custom command\n' > "$case_dir/wt/.claude/commands/custom.md"
+  assert_grep '^?? .claude/$' <(git -C "$case_dir/wt" status --porcelain) \
+    "untracked-claude-command: fixture did not collapse the new directory"
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "untracked-claude-command: teardown must preserve a custom command"
+  assert_grep '.claude/commands/custom.md' "$case_dir/stderr" \
+    "untracked-claude-command: refusal must identify the saved command"
+  assert_present "$case_dir/wt/.claude/commands/custom.md" "custom command was removed"
+  assert_present "$case_dir/state/task-x1.meta" "custom command task record was removed"
+  git -C "$case_dir/project" show-ref --verify --quiet refs/heads/fm/task-x1 \
+    || fail "untracked-claude-command: task branch was deleted"
+  pass "untracked Claude commands refuse cleanup with the individual path"
+}
+
+test_generated_claude_settings_allow() {
+  local case_dir rc exclude
+  case_dir=$(make_case generated-claude-settings)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  mkdir -p "$case_dir/wt/.claude"
+  printf '{}\n' > "$case_dir/wt/.claude/settings.local.json"
+  exclude=$(git -C "$case_dir/wt" rev-parse --git-path info/exclude)
+  printf '.claude/settings.local.json\n' >> "$exclude"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "generated-claude-settings: exact spawn exclusion must still allow cleanup"
+  pass "the exact generated Claude settings exclusion still allows cleanup"
+}
+
+# Only the recorded child is advertised to teardown's process scan. It really
+# handles TERM and finishes its write before exiting; no timing-only injection.
+test_shutdown_writer_refuses() (
+  local action=$1 case_dir rc pid i head_before
+  case_dir=$(make_case "shutdown-$action")
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt landed 'landed feature'
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  head_before=$(git -C "$case_dir/wt" rev-parse HEAD)
+  cat > "$case_dir/writer.pl" <<'PL'
+use strict;
+use warnings;
+my ($dir, $action, $ready, $finished) = @ARGV;
+chdir $dir or die $!;
+$SIG{TERM} = sub {
+  open my $file, '>', 'feature.txt' or die $!;
+  print {$file} "saved on TERM\n";
+  close $file or die $!;
+  if ($action eq 'commit') {
+    system('git', 'add', 'feature.txt') == 0 or die 'git add failed';
+    system('git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+      'commit', '-qm', 'final shutdown save') == 0 or die 'git commit failed';
+  }
+  open my $done, '>', $finished or die $!;
+  close $done;
+  exit 0;
+};
+open my $marker, '>', $ready or die $!;
+close $marker;
+sleep 300;
+PL
+  perl "$case_dir/writer.pl" "$case_dir/wt" "$action" "$case_dir/ready" "$case_dir/finished" &
+  pid=$!
+  trap 'kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$case_dir/ready" ] || break
+    sleep 0.05
+  done
+  assert_present "$case_dir/ready" "shutdown-$action: child did not arm TERM handler"
+  cat > "$case_dir/fakebin/lsof" <<SH
+#!/usr/bin/env bash
+if [ ! -f '$case_dir/finished' ]; then
+  printf 'p%s\nn%s\n' '$pid' '$case_dir/wt'
+fi
+SH
+  chmod +x "$case_dir/fakebin/lsof"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  wait "$pid" || true
+  assert_present "$case_dir/finished" "shutdown-$action: child did not finish saving"
+  expect_code 1 "$rc" "shutdown-$action: teardown must refuse newly saved work"
+  assert_grep 'saved on TERM' "$case_dir/wt/feature.txt" "shutdown-$action: saved work lost"
+  assert_present "$case_dir/state/task-x1.meta" "shutdown-$action: task record removed"
+  [ "$(git -C "$case_dir/wt" symbolic-ref --short HEAD)" = fm/task-x1 ] \
+    || fail "shutdown-$action: task branch detached or deleted"
+  if [ "$action" = commit ]; then
+    [ "$(git -C "$case_dir/wt" rev-parse HEAD)" != "$head_before" ] \
+      || fail "shutdown-commit: child did not create the final commit"
+    assert_grep 'not on any remote and not landed' "$case_dir/stderr" "final commit not checked"
+  else
+    assert_grep 'uncommitted changes' "$case_dir/stderr" "shutdown edit not checked"
+  fi
+  pass "a child saving a final $action on TERM preserves work, branch, and task record"
+)
+
 test_skip_worktree_flag_refuses() {
   local case_dir rc
   case_dir=$(make_case skip-worktree-wt)
@@ -4603,6 +4706,23 @@ test_lease_record_with_a_malformed_recorded_lease_refuses_and_returns_nothing() 
   pass "a lease-bound record whose recorded lease is malformed refuses by name, --force included, and returns nothing"
 }
 
+
+
+# Focused red-first entry point; the ordinary suite below runs these too.
+if [ "${1:-}" = --work-safety ]; then
+  case "${2:-}" in
+    edit|commit) test_shutdown_writer_refuses "$2" ;;
+    claude) test_untracked_claude_command_refuses ;;
+    generated) test_generated_claude_settings_allow ;;
+    *) fail "expected --work-safety edit|commit|claude|generated" ;;
+  esac
+  exit 0
+fi
+
+test_shutdown_writer_refuses edit
+test_shutdown_writer_refuses commit
+test_untracked_claude_command_refuses
+test_generated_claude_settings_allow
 
 test_local_only_fork_remote_allows
 test_teardown_preserves_open_pr_poll_when_compatible
