@@ -45,7 +45,7 @@
 #                          A busy pane whose latest working: line declares a
 #                          long-run=<path> artifact stays off that timer only
 #                          while the file itself keeps changing within
-#                          STALE_ESCALATE_SECS (long_run_alive). A busy pane past
+#                          STALE_ESCALATE_SECS (long_run_alive). A busy pane
 #                          whose latest status line declares a park
 #                          (paused: or captain-held:) takes the declared-pause
 #                          cadence instead of the wedge timer (busy_park_check).
