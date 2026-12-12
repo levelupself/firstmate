@@ -67,7 +67,7 @@ checkpoint_retire() {
   if kill -0 -- "-$CHECKPOINT_PID" 2>/dev/null; then
     # Deadline/cancellation already sent a terminating signal. Sending another
     # TERM can interrupt the watcher's EXIT cleanup before it releases its lock.
-    if [ -z "$CANCEL_RC" ] && [ "${RC:-0}" -ne 124 ] && [ "${RC:-0}" -ne 137 ]; then
+    if [ -z "$CANCEL_RC" ] && [ "${RC:-0}" -ne 124 ]; then
       kill -TERM -- "-$CHECKPOINT_PID" 2>/dev/null || true
     fi
     sleep 1

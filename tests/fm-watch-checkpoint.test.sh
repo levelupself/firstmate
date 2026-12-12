@@ -211,6 +211,10 @@ deadline_pid_alive() {
 
 run_deadline_case() {
   local mode=$1 action=$2 dir pid i rc watcher child survivor=0 seconds=2
+  if [ "$mode" != fallback ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+    echo 'note: no installed timeout utility; exercising the portable fallback'
+    return 0
+  fi
   dir=$(make_home "deadline-$mode-$action")
   make_deadline_fixture "$dir"
   if [ "$mode" != fallback ]; then
@@ -282,6 +286,9 @@ test_checkpoint_cancellation() {
 test_checkpoint_signal_exit() {
   local dir rc mode output
   for mode in installed fallback; do
+    if [ "$mode" = installed ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+      continue
+    fi
     for output in quiet actionable; do
       dir=$(make_home "deadline-signal-$mode-$output")
       make_deadline_fixture "$dir"
@@ -307,6 +314,9 @@ test_checkpoint_signal_exit() {
 test_custom_check_hard_deadlines() {
   local mode dir pid i rc survivor watcher child
   for mode in installed fallback; do
+    if [ "$mode" = installed ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+      continue
+    fi
     dir=$(make_home "custom-deadline-$mode")
     make_deadline_fixture "$dir"
     # Reuse the resistant process and descendant through the production capture
