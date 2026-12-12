@@ -473,6 +473,158 @@ test_legacy_generationless_wake_is_adopted() {
   pass "wake drain: generation-less legacy wakes are adopted and acknowledged"
 }
 
+# Exercise the real producer/drain interfaces, including old acknowledgements
+# outstanding while a legacy or damaged allocator is repaired.
+test_sequence_recovery_preserves_unpresented_rows() {
+  local mode dir state failed=0
+  for mode in missing invalid truncated behind; do
+    (
+      dir=$(make_case "sequence-recovery-$mode")
+      state="$dir/state"
+      printf '1700000000\t7\tcheck\told\tcheck: old presentation\n' > "$state/.wake-queue"
+      case "$mode" in
+        invalid) printf 'broken\n' > "$state/.wake-queue.seq" ;;
+        truncated) : > "$state/.wake-queue.seq" ;;
+        behind) printf '2\n' > "$state/.wake-queue.seq" ;;
+      esac
+      FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/old.out" 2> "$dir/old.err" \
+        || fail "$mode: legacy presentation failed"
+      grep -F 'check: old presentation' "$dir/old.out" >/dev/null \
+        || fail "$mode: legacy row was not presented"
+      append_wake "$state" check new 'check: arrived during handling' \
+        || fail "$mode: repair append failed"
+      ack_drain_err "$state" "$dir/old.err" || fail "$mode: old acknowledgement failed"
+      FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/new.out" 2> "$dir/new.err" \
+        || fail "$mode: second presentation failed"
+      grep -F 'check: arrived during handling' "$dir/new.out" >/dev/null \
+        || fail "$mode: old acknowledgement consumed an unpresented event"
+      ! grep -F 'check: old presentation' "$dir/new.out" >/dev/null \
+        || fail "$mode: old acknowledgement did not consume the handled event"
+      ack_drain_err "$state" "$dir/new.err" || fail "$mode: second acknowledgement failed"
+      [ ! -s "$state/.wake-queue" ] || fail "$mode: second acknowledgement left rows"
+      pass "$mode: allocator repair preserves events appended during handling"
+    ) || failed=1
+  done
+  [ "$failed" -eq 0 ] || fail "sequence recovery lost unpresented events"
+}
+
+test_sequence_high_water_survives_empty_queue() {
+  local mode dir state failed=0
+  for mode in missing invalid truncated; do
+    (
+      dir=$(make_case "sequence-empty-$mode")
+      state="$dir/state"
+      # Adoption must retain this boundary before removing the last legacy row.
+      printf '1700000000\t7\tcheck\told\tcheck: legacy boundary\n' > "$state/.wake-queue"
+      FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/old.out" 2> "$dir/old.err" \
+        || fail "$mode: legacy presentation failed"
+      ack_drain_err "$state" "$dir/old.err" || fail "$mode: legacy acknowledgement failed"
+      [ ! -s "$state/.wake-queue" ] || fail "$mode: fixture queue is not empty"
+      case "$mode" in
+        missing) rm -f "$state/.wake-queue.seq" ;;
+        invalid) printf 'broken\n' > "$state/.wake-queue.seq" ;;
+        truncated) : > "$state/.wake-queue.seq" ;;
+      esac
+      append_wake "$state" check new 'check: after empty queue' \
+        || fail "$mode: retained high-water repair failed"
+      # Replaying the earlier acknowledgement cannot consume this new episode.
+      ack_drain_err "$state" "$dir/old.err" || fail "$mode: stale acknowledgement failed"
+      FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/new.out" 2> "$dir/new.err" \
+        || fail "$mode: post-empty presentation failed"
+      grep -F 'check: after empty queue' "$dir/new.out" >/dev/null \
+        || fail "$mode: empty-queue repair reused an acknowledged sequence"
+      pass "$mode: retained high-water survives acknowledgement and counter damage"
+    ) || failed=1
+  done
+  [ "$failed" -eq 0 ] || fail "empty-queue recovery reused established sequences"
+}
+
+test_sequence_publication_and_crash_recovery() {
+  local mode dir state fakebin real_mv failed=0
+  real_mv=$(command -v mv) || fail "cannot locate mv for sequence publication fixture"
+  for mode in counter high-water row; do
+    (
+      dir=$(make_case "sequence-crash-$mode")
+      state="$dir/state"
+      fakebin="$dir/fakebin"
+      append_wake "$state" check old 'check: before interrupted publication' \
+        || fail "$mode: initial append failed"
+      FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/old.out" 2> "$dir/old.err" \
+        || fail "$mode: first presentation failed"
+      ack_drain_err "$state" "$dir/old.err" || fail "$mode: first acknowledgement failed"
+      case "$mode" in
+        counter|high-water)
+          cat > "$fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+last=${!#}
+case "$last" in
+  "$FM_TEST_SEQUENCE_DEST") exit 1 ;;
+esac
+exec "$FM_TEST_REAL_MV" "$@"
+SH
+          chmod +x "$fakebin/mv"
+          if [ "$mode" = counter ]; then
+            export FM_TEST_SEQUENCE_DEST="$state/.wake-queue.seq"
+          else
+            export FM_TEST_SEQUENCE_DEST="$state/.wake-queue.high-water"
+          fi
+          if PATH="$fakebin:$PATH" FM_TEST_REAL_MV="$real_mv" \
+            append_wake "$state" check interrupted 'check: must not commit'; then
+            fail "$mode: failed atomic counter publication reported success"
+          fi
+          [ "$(cat "$state/.wake-queue.seq")" = 1 ] \
+            || fail "$mode: failed publication damaged the prior counter"
+          [ ! -s "$state/.wake-queue" ] || fail "$mode: row committed after failed counter publication"
+          ;;
+        row)
+          # A crash after allocation but before append leaves a reservation.
+          # An append error reaches that exact boundary without killing a process.
+          rm "$state/.wake-queue"
+          mkdir "$state/.wake-queue"
+          if append_wake "$state" check interrupted 'check: must not commit'; then
+            fail "row: failed row append reported success"
+          fi
+          rmdir "$state/.wake-queue"
+          [ "$(cat "$state/.wake-queue.seq")" = 2 ] \
+            || fail "row: interrupted append did not reserve its sequence"
+          ;;
+      esac
+      append_wake "$state" check new 'check: after interrupted publication' \
+        || fail "$mode: interrupted allocation could not recover"
+      FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/new.out" 2> "$dir/new.err" \
+        || fail "$mode: recovery presentation failed"
+      grep -F 'check: after interrupted publication' "$dir/new.out" >/dev/null \
+        || fail "$mode: recovered event missing"
+      awk -F '\t' -v minimum="$(if [ "$mode" = high-water ]; then echo 1; else echo 2; fi)" \
+        'NF >= 5 && $4 == "new" && $2 > minimum { found=1 } END { exit !found }' "$dir/new.out" \
+        || fail "$mode: recovery reused a committed sequence reservation"
+      pass "$mode: atomic publication and interrupted allocation recover monotonically"
+    ) || failed=1
+  done
+  [ "$failed" -eq 0 ] || fail "interrupted sequence publication is unsafe"
+}
+
+test_sequence_ambiguity_refuses_reset() {
+  local mode dir state failed=0
+  for mode in truncated invalid exhausted; do
+    (
+      dir=$(make_case "sequence-ambiguous-$mode")
+      state="$dir/state"
+      case "$mode" in
+        truncated) : > "$state/.wake-queue.seq" ;;
+        invalid) printf 'broken\n' > "$state/.wake-queue.seq" ;;
+        exhausted) printf '9007199254740991\n' > "$state/.wake-queue.seq" ;;
+      esac
+      if append_wake "$state" check new 'check: unsafe reset' > "$dir/append.out" 2> "$dir/append.err"; then
+        fail "$mode: ambiguous or exhausted sequence state silently reset"
+      fi
+      [ ! -s "$state/.wake-queue" ] || fail "$mode: refused allocation still appended a row"
+      pass "$mode: unrecoverable allocation refuses to reset an established space"
+    ) || failed=1
+  done
+  [ "$failed" -eq 0 ] || fail "unrecoverable sequence allocation did not refuse safely"
+}
+
 # Pin the recovery acknowledgement contract from docs/watcher-continuity.md at
 # the queue-library boundary.
 test_stale_recovery_generation_cannot_touch_a_newer_episode() {
@@ -792,6 +944,10 @@ test_historical_annotation_skips_announced_status() {
   pass "historical annotations replay nothing already announced and keep everything new"
 }
 
+test_sequence_recovery_preserves_unpresented_rows
+test_sequence_high_water_survives_empty_queue
+test_sequence_publication_and_crash_recovery
+test_sequence_ambiguity_refuses_reset
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_self_announced_append_guards
 test_historical_annotation_skips_announced_status
