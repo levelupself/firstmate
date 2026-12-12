@@ -1466,7 +1466,8 @@ test_coordination_recorded() {
   FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     fm_lock_try_acquire "$STATE/.fixture.lock" || exit 10
-    expected=$(fm_pid_identity "${BASHPID:-$$}") || exit 11
+    current=${BASHPID:-$$}
+    expected=$(fm_pid_identity "$current") || exit 11
     [ "$(cat "$STATE/.fixture.lock/pid-identity")" = "$expected" ] || exit 12
     # A late release by a reused PID must preserve the replacement record.
     printf "another-incarnation\n" > "$STATE/.fixture.lock/pid-identity"
