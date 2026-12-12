@@ -10,6 +10,11 @@
 #       "gtimeout", "perl", or "bash". Set FM_TIMEOUT_MECHANISM_OVERRIDE=bash
 #       to force the dependency-free fallback.
 #
+#   fm_exec_perl_timeout <seconds> <command> [args...]
+#       Exec-only supervisor for an owner that records its PID and forwards
+#       cancellation. Retires the owned command group with 0.2s TERM grace,
+#       reaps the child, and preserves signal-derived status.
+#
 #   fm_run_timed <seconds> <command> [args...]
 #       Runs the command with a hard bound. Exit status is the command's own,
 #       except 124, which means the bound was hit (GNU timeout's convention,

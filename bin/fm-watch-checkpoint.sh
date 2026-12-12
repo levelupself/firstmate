@@ -15,6 +15,7 @@ Usage: fm-watch-checkpoint.sh [--seconds <n>]
 Run bin/fm-watch.sh in the foreground for a bounded checkpoint.
 On an actionable watcher wake, pass through the watcher output and exit 0.
 On a quiet checkpoint, print "checkpoint: no actionable wake within <n>s" and exit 124.
+Cancellation retires the owned watcher and returns 128 plus the signal number.
 EOF
 }
 
@@ -51,7 +52,10 @@ ERR=$(mktemp "${TMPDIR:-/tmp}/fm-watch-checkpoint.err.XXXXXX") || {
   rm -f "$OUT"
   exit 1
 }
-COMMAND_STATUS="$OUT.status"
+COMMAND_STATUS=$(mktemp "${TMPDIR:-/tmp}/fm-watch-checkpoint.status.XXXXXX") || {
+  rm -f "$OUT" "$ERR"
+  exit 1
+}
 trap 'rm -f "$OUT" "$ERR" "$COMMAND_STATUS"' EXIT
 
 CHECKPOINT_PID=
@@ -66,15 +70,26 @@ checkpoint_retire() {
     kill -KILL -- "-$CHECKPOINT_PID" 2>/dev/null || true
   fi
   wait "$CHECKPOINT_PID" 2>/dev/null || true
+  CHECKPOINT_PID=
 }
 
 checkpoint_cancel() {
   local signal=$1 status=$2
-  CANCEL_RC=$status
-  # Repeated cancellation must not interrupt retirement or the final wait.
-  trap '' HUP INT TERM
-  [ -z "$CHECKPOINT_PID" ] || kill -"$signal" "$CHECKPOINT_PID" 2>/dev/null || true
+  CANCEL_RC=${CANCEL_RC:-$status}
+  # Before the fork, keep caught dispositions so the child cannot inherit an
+  # ignored TERM. Once its PID is known, repeated signals must not break wait.
+  if [ -n "$CHECKPOINT_PID" ]; then
+    trap '' HUP INT TERM
+    kill -"$signal" "$CHECKPOINT_PID" 2>/dev/null || true
+  fi
 }
+checkpoint_cleanup() {
+  local status=$?
+  checkpoint_retire
+  rm -f "$OUT" "$ERR" "$COMMAND_STATUS"
+  exit "${CANCEL_RC:-$status}"
+}
+trap checkpoint_cleanup EXIT
 trap 'checkpoint_cancel HUP 129' HUP
 trap 'checkpoint_cancel INT 130' INT
 trap 'checkpoint_cancel TERM 143' TERM
@@ -82,7 +97,7 @@ trap 'checkpoint_cancel TERM 143' TERM
 TIMEOUT_RUNNER=
 if command -v timeout >/dev/null 2>&1; then
   TIMEOUT_RUNNER=timeout
-  elif command -v gtimeout >/dev/null 2>&1; then
+elif command -v gtimeout >/dev/null 2>&1; then
   TIMEOUT_RUNNER=gtimeout
 fi
 
@@ -111,7 +126,7 @@ run_checkpoint >"$OUT" 2>"$ERR" &
 CHECKPOINT_PID=$!
 set +m
 # A signal can arrive between the fork and recording its PID.
-[ -z "$CANCEL_RC" ] || kill -TERM "$CHECKPOINT_PID" 2>/dev/null || true
+[ -z "$CANCEL_RC" ] || checkpoint_cancel TERM "$CANCEL_RC"
 RC=0
 wait "$CHECKPOINT_PID" 2>/dev/null || RC=$?
 if [ -n "$CANCEL_RC" ]; then
@@ -125,7 +140,7 @@ if [ -n "$TIMEOUT_RUNNER" ] && [ "$RC" -eq 137 ] && [ ! -s "$COMMAND_STATUS" ]; 
   RC=124
 fi
 
-if grep -E '^(signal:|stale:|check:|context:|heartbeat($|:))' "$OUT" >/dev/null 2>&1; then
+if { [ "$RC" -eq 0 ] || [ "$RC" -eq 124 ]; } && grep -E '^(signal:|stale:|check:|context:|heartbeat($|:))' "$OUT" >/dev/null 2>&1; then
   cat "$OUT"
   [ ! -s "$ERR" ] || cat "$ERR" >&2
   exit 0
