@@ -282,6 +282,48 @@ test_checkpoint_signal_exit() {
   pass "checkpoint preserves watcher signal death"
 }
 
+test_custom_check_hard_deadlines() {
+  local mode dir pid i rc survivor watcher child
+  for mode in installed fallback; do
+    dir=$(make_home "custom-deadline-$mode")
+    make_deadline_fixture "$dir"
+    # Reuse the resistant process and descendant through the production capture
+    # interface; this intentionally does not use the compatibility run_check.
+    printf '#!/usr/bin/env bash\nexec perl "%s/bin/fm-watch.sh"\n' "$dir" > "$dir/check.sh"
+    FM_HOME="$dir" FM_CHECK_TIMEOUT=1 FM_CHECK_FORCE_FALLBACK="$([ "$mode" = fallback ] && echo 1 || echo 0)" \
+      FM_TEST_DEADLINE_DIR="$dir" bash -c '
+        . "$1"
+        trap "fm_active_check_stop; fm_check_output_cleanup" EXIT
+        run_check_capture "$2"
+      ' _ "$WATCH" "$dir/check.sh" >"$dir/out" 2>"$dir/err" &
+    pid=$!
+    for ((i=0; i<100; i++)); do
+      [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] && break
+      sleep 0.02
+    done
+    [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] || fail "$mode custom check never started"
+    watcher=$(cat "$dir/watcher"); child=$(cat "$dir/descendant")
+    for ((i=0; i<250; i++)); do
+      deadline_pid_alive "$pid" || break
+      sleep 0.02
+    done
+    survivor=0
+    if deadline_pid_alive "$pid"; then
+      survivor=1
+      kill -TERM "$pid" 2>/dev/null || true
+      # Release the blocked capture so its normal cleanup and wait can finish.
+      kill -KILL "$watcher" "$child" 2>/dev/null || true
+    fi
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    if deadline_pid_alive "$watcher" || deadline_pid_alive "$child"; then survivor=1; fi
+    kill -KILL "$watcher" "$child" 2>/dev/null || true
+    [ "$survivor" = 0 ] || fail "$mode production check exceeded deadline plus grace"
+    expect_code 0 "$rc" "$mode bounded custom check capture"
+    pass "$mode production capture bounds resistant checks and descendants"
+  done
+}
+
 # Optional function selection keeps adversarial regressions independently runnable.
 if [ "$#" -gt 0 ]; then
   "$@"
@@ -291,6 +333,7 @@ fi
 test_checkpoint_hard_deadlines
 test_checkpoint_cancellation
 test_checkpoint_signal_exit
+test_custom_check_hard_deadlines
 test_quiet_checkpoint_exits_124_cleanly
 test_signal_passes_through_and_exits_zero
 test_registered_check_uses_preserved_watcher_environment
