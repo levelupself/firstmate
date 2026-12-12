@@ -53,6 +53,7 @@ An acknowledgement carries two separable facts: queue-row consumption is bound t
 A generation mismatch therefore does not block consumption of rows through that sequence; it is a non-fatal result that names its own remedy - re-drain, then acknowledge the newer episode.
 The acknowledgement retires the marker only when no rows remain after sequence-bound consumption.
 A concurrently appended wake has a higher sequence, remains queued, and keeps the episode pending for presentation.
+The allocator's retained counter evidence, atomic repair, and refusal rules are owned by [`bin/fm-wake-lib.sh`](../bin/fm-wake-lib.sh) and exercised by `tests/fm-wake-queue.test.sh`.
 Consequently, an empty-queue downtime publication during handling can be retired by the outstanding acknowledgement without a dedicated recovery turn.
 An acknowledged episode does not freeze the generation, because the next downtime after it opens an episode of its own.
 
