@@ -598,7 +598,7 @@ SH
 
 test_sequence_ambiguity_refuses_reset() {
   local mode dir state failed=0
-  for mode in truncated invalid exhausted; do
+  for mode in truncated invalid exhausted oversized; do
     (
       dir=$(make_case "sequence-ambiguous-$mode")
       state="$dir/state"
@@ -606,6 +606,10 @@ test_sequence_ambiguity_refuses_reset() {
         truncated) : > "$state/.wake-queue.seq" ;;
         invalid) printf 'broken\n' > "$state/.wake-queue.seq" ;;
         exhausted) printf '9007199254740991\n' > "$state/.wake-queue.seq" ;;
+        oversized)
+          printf '9007199254740992\n' > "$state/.wake-queue.seq"
+          printf '1\n' > "$state/.wake-queue.high-water"
+          ;;
       esac
       if append_wake "$state" check new 'check: unsafe reset' > "$dir/append.out" 2> "$dir/append.err"; then
         fail "$mode: ambiguous or exhausted sequence state silently reset"
@@ -615,6 +619,22 @@ test_sequence_ambiguity_refuses_reset() {
     ) || failed=1
   done
   [ "$failed" -eq 0 ] || fail "unrecoverable sequence allocation did not refuse safely"
+}
+
+test_large_sequence_acknowledgement_is_exact() {
+  local dir state
+  dir=$(make_case sequence-large)
+  state="$dir/state"
+  printf '9007199254740989\n' > "$state/.wake-queue.seq"
+  append_wake "$state" check large 'check: exact large boundary' \
+    || fail "large sequence allocation failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/large.out" 2> "$dir/large.err" \
+    || fail "large sequence presentation failed"
+  grep -F -- '--ack-through 9007199254740990 --recovery-generation ' "$dir/large.err" >/dev/null \
+    || fail "large sequence acknowledgement was rounded or printed in scientific notation"
+  ack_drain_err "$state" "$dir/large.err" || fail "exact large boundary could not be acknowledged"
+  [ ! -s "$state/.wake-queue" ] || fail "exact large acknowledgement left its row queued"
+  pass "large supported sequence boundaries remain exact through acknowledgement"
 }
 
 # Pin the recovery acknowledgement contract from docs/watcher-continuity.md at
@@ -947,6 +967,7 @@ do
 done
 [ "$sequence_regressions_failed" -eq 0 ] || fail "wake sequence safety regressions failed"
 
+test_large_sequence_acknowledgement_is_exact
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_self_announced_append_guards
 test_historical_annotation_skips_announced_status
