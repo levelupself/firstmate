@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # bin/backends/tmux.sh - the tmux session-provider adapter.
 #
-# Reference backend (AGENTS.md section 8; data/fm-backend-design-d7). P1 moves
-# the tmux command sequences that fm-send.sh, fm-peek.sh, fm-watch.sh,
-# fm-spawn.sh, and fm-teardown.sh already ran inline into named functions
-# here, running the EXACT same commands in the EXACT same order, so the
-# default (tmux, `backend=` absent) path stays byte-identical. Sourced only
-# through bin/fm-backend.sh's fm_backend_source, never directly.
+# Provides the tmux primitives used by fm-send.sh, fm-peek.sh, fm-watch.sh,
+# fm-spawn.sh, and fm-teardown.sh. Sourced only through bin/fm-backend.sh's
+# fm_backend_source, never directly.
 #
 # Worktree acquisition (leasing a copy, running `treehouse enter` into it
 # inside the pane, and polling the pane's cwd) is unchanged by this
@@ -17,8 +14,8 @@
 # The verified composer/busy-detection and verify-and-retry-submit primitives
 # already live in bin/fm-tmux-lib.sh, shared with the away-mode daemon
 # (bin/fm-supervise-daemon.sh); this adapter sources that file and re-exports
-# its submit core under the backend's naming convention rather than
-# duplicating it, so the two consumers cannot drift apart.
+# its submit core after resolving the exact pane, so the two consumers share
+# destination resolution and delivery verification.
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-tmux-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
