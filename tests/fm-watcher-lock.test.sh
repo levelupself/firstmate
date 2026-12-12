@@ -1411,9 +1411,9 @@ test_coordination_callers() {
   local dir state lock operation rc pid
   dir=$(make_case coordination-callers)
   state="$dir/state"
-  for operation in append recovery snapshot arm-check drain; do
+  for operation in append recovery snapshot arm-check arm-marker drain; do
     lock="$state/.wake-queue.lock"
-    case "$operation" in recovery|snapshot) lock="$state/.watcher-down.lock" ;; esac
+    case "$operation" in recovery|snapshot|arm-marker) lock="$state/.watcher-down.lock" ;; esac
     mkdir "$lock"
     printf '%s\n' "$$" > "$lock/pid"
     rc=0
@@ -1423,7 +1423,7 @@ test_coordination_callers() {
         append) fm_wake_append check test "check: test" ;;
         recovery) fm_recovery_marker_publish "$STATE/.watcher-down" ;;
         snapshot) fm_recovery_marker_snapshot "$STATE/.watcher-down" ;;
-        arm-check) fm_recovery_marker_arm_check "$STATE/.watcher-down" ;;
+        arm-check|arm-marker) fm_recovery_marker_arm_check "$STATE/.watcher-down" ;;
         drain) "$3" ;;
       esac
     ' _ "$LIB" "$operation" "$DRAIN" > "$dir/$operation.out" 2> "$dir/$operation.err" &
@@ -1472,6 +1472,9 @@ test_coordination_recorded() {
     printf "another-incarnation\n" > "$STATE/.fixture.lock/pid-identity"
     fm_lock_release "$STATE/.fixture.lock"
     [ -L "$STATE/.fixture.lock" ] || exit 13
+    fm_pid_identity() { return 1; }
+    fm_lock_release "$STATE/.fixture.lock"
+    [ -L "$STATE/.fixture.lock" ] || exit 14
   ' _ "$LIB" || fail "generic acquisition/release is not bound to process incarnation"
   pass "coordination: acquisition records incarnation and release preserves another owner"
 }
