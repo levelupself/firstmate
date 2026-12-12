@@ -497,7 +497,8 @@ if [ "$mode" = restart ]; then
   lock_pid=$(cat "$lock_record/pid" 2>/dev/null || true)
   lock_identity=$(cat "$lock_record/pid-identity" 2>/dev/null || true)
   if fm_pid_alive "$lock_pid"; then
-    if fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
+    if fm_lock_owner_matches "$WATCH_LOCK" "$lock_owner" "$lock_pid" "$lock_identity" \
+      && fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
       kill -TERM "$lock_pid" 2>/dev/null || true
       # Wait for it to actually exit before relaunching, so the fresh watcher
       # either takes a released lock or reclaims a now-dead-pid stale lock instead
