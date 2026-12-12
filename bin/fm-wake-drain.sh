@@ -192,7 +192,7 @@ print_status_sections() {
 
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
-  fm_lock_acquire_wait "$lock" || return 1
+  fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   snapshot=$(status_presentation_snapshot "$STATE") || rc=1
   if [ "$rc" -eq 0 ] && [ -n "$rows" ]; then
     fm_wake_print_annotations "$rows" "$snapshot" || rc=1

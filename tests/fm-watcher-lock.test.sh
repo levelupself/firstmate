@@ -1460,15 +1460,28 @@ test_coordination_live() {
 }
 
 test_coordination_presentation() {
-  local dir state pid rc=0
+  local dir state pid rc=0 i=0 expired=0
   dir=$(make_case coordination-presentation)
   state="$dir/state"
   mkdir "$state/.status-presentation-lock"
   printf '%s\n' "$$" > "$state/.status-presentation-lock/pid"
   FM_BACKEND=tmux FM_WAKE_LOCK_TIMEOUT=0 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/out" 2> "$dir/err" &
   pid=$!
-  wait_for_exit "$pid" 50 || rc=$?
-  [ "$rc" -ne 124 ] || fail "status presentation waited beyond the bounded supervision budget"
+  while is_live_non_zombie "$pid" && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if is_live_non_zombie "$pid"; then
+    expired=1
+    # The drain can be waiting in a command substitution, where TERM to the
+    # parent is deferred. Release only this fixture lock so all its children
+    # can finish, rather than leaving an orphaned waiting subshell.
+    rm "$state/.status-presentation-lock/pid"
+    rmdir "$state/.status-presentation-lock"
+  fi
+  wait "$pid" || rc=$?
+  [ "$rc" -ne 124 ] || fail "presentation runner timed out"
+  [ "$expired" -eq 0 ] || fail "status presentation waited beyond the bounded supervision budget"
   grep -F 'lock unavailable:' "$dir/err" >/dev/null || fail "status presentation did not explain unavailable coordination"
   [ "$(cat "$state/.status-presentation-lock/pid")" = "$$" ] || fail "status presentation stole a live holder"
   pass "coordination: status presentation returns within its lock budget"

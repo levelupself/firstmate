@@ -933,7 +933,7 @@ fm_lock_try_acquire() {
 
 # fm_lock_acquire_wait <path> [timeout-seconds]
 # No timeout preserves existing unbounded transactional callers. Supervision
-# queue/recovery callers pass FM_WAKE_LOCK_TIMEOUT (default 10 seconds).
+# queue/recovery/presentation callers pass FM_WAKE_LOCK_TIMEOUT (default 10 seconds).
 # A bounded wait returns EX_TEMPFAIL (75) with a diagnostic, never stealing a
 # live holder because it is old or slow. Zero means one acquisition attempt.
 fm_lock_acquire_wait() {
