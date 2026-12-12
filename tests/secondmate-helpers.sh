@@ -26,7 +26,9 @@ make_fake_tmux() {
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  list-panes) printf '%s\n' '%1' '%1'; exit 0 ;;
+  list-panes)
+    printf '%s\n' "$*" >> "$FM_FAKE_TMUX_LOG"
+    printf '%s\n' '%1' '%1'; exit 0 ;;
   has-session|new-session|new-window|send-keys|kill-window)
     printf '%s\n' "$*" >> "$FM_FAKE_TMUX_LOG"
     exit 0
