@@ -389,6 +389,9 @@ mate_home=${FM_FAKE_SECOND_MATE_HOME:?}
 mate_id=${FM_FAKE_SECOND_MATE_ID:?}
 mate_window="fm-$mate_id"
 case "${1:-}" in
+  list-panes)
+    [ -e "$spawned" ] || exit 1
+    printf '%s\n' '%1' '%1'; exit 0 ;;
   display-message)
     target=
     format=

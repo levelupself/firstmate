@@ -989,8 +989,10 @@ make_routine_bootstrap_fixture() {
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
+  list-panes) printf '%s\n' '%1' '%1'; exit 0 ;;
   display-message)
     case "$*" in
+      *'#{pane_id}'*) printf '%s\n' '%1' ;;
       *'#{cursor_y}'*) printf '%s\n' 0 ;;
       *) printf '%s\n' codex ;;
     esac

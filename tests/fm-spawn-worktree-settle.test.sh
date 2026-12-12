@@ -55,7 +55,13 @@ case "$*" in
     ;;
 esac
 case "${1:-}" in
-  display-message) printf 'firstmate\n'; exit 0 ;;
+  list-panes) printf '%s\n' '%1' '%1'; exit 0 ;;
+  display-message)
+    case "$*" in
+      *'#{pane_id}'*) printf '%s\n' '%1' ;;
+      *) printf 'firstmate\n' ;;
+    esac
+    exit 0 ;;
   list-windows) exit 0 ;;
   has-session|new-session|new-window|kill-window) exit 0 ;;
   # Every sent line is recorded, so a case can prove a launch command was never

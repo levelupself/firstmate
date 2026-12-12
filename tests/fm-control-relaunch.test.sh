@@ -57,6 +57,7 @@ make_tmux_stub() {  # <dir>
 set -u
 D=$FM_FAKE_DIR
 case "${1:-}" in
+  list-panes) printf '%s\n' '%1' '%1'; exit 0 ;;
   send-keys)
     shift
     literal=0
@@ -98,6 +99,7 @@ case "${1:-}" in
   display-message)
     for a in "$@"; do
       case "$a" in
+        *'#{pane_id}'*) printf '%s\n' '%1'; exit 0 ;;
         *cursor_y*) printf '1\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*)

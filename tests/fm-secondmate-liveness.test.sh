@@ -278,9 +278,16 @@ make_liveness_tmux() {
 set -u
 mode=${FM_TEST_PANE_CMD:-zsh}
 case "${1:-}" in
+  list-panes)
+    [ "$mode" != unreadable ] || exit 1
+    if [ "$mode" = missing ] && ! grep -q '^new-window ' "${FM_TMUX_CALL_LOG:?}"; then exit 1; fi
+    printf '%s\n' '%1' '%1'; exit 0 ;;
   display-message)
     for a in "$@"; do
       case "$a" in
+        *'#{pane_id}'*)
+          [ "$mode" != unreadable ] || exit 1
+          printf '%s\n' '%1'; exit 0 ;;
         *pane_current_command*)
           case "$mode" in
             missing) printf '%s\n' node; exit 0 ;;
