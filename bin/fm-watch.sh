@@ -45,8 +45,8 @@
 #                          A busy pane whose latest working: line declares a
 #                          long-run=<path> artifact stays off that timer only
 #                          while the file itself keeps changing within
-#                          STALE_ESCALATE_SECS (long_run_alive). A busy pane past
-#                          the bound whose latest status line declares a park
+#                          STALE_ESCALATE_SECS (long_run_alive). A busy pane
+#                          whose latest status line declares a park
 #                          (paused: or captain-held:) takes the declared-pause
 #                          cadence instead of the wedge timer (busy_park_check).
 #   check: <script>: <out> authenticated check output, always actionable
@@ -62,6 +62,14 @@
 #                          running a check or removing poll artifacts
 #   heartbeat              fleet-scan backstop found an unsurfaced captain-relevant
 #                          status, unless afk is active
+#   stale: <window> (endpoint missing...) or (capture unavailable...)
+#                          ordinary endpoint capture failed: confirmed loss is
+#                          reviewed immediately, uncertainty after
+#                          STALE_ESCALATE_SECS, once per failure episode.
+#                          .capture-since-<key> holds the uncertainty epoch and
+#                          .capture-surfaced-<key> the reported classification;
+#                          successful capture removes both. Declared parks keep
+#                          their pause cadence and secondmates keep their owner.
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
 #                          upstream receipt
@@ -386,20 +394,21 @@ long_run_alive() {  # <task>
 # A declaration that gave no relief is named in the wedge timer's triage label
 # (missing, or quiet for how long) so the triage log tells a mis-declared worker
 # from an undeclared one; the wake reason itself is unchanged.
-# A busy pane past the bound whose latest status line declares a park (paused: or
+# A busy pane whose latest status line declares a park (paused: or
 # captain-held:) is waiting in-turn on something it named, so it takes the same
 # bounded pause cadence as an idle park (busy_park_check) instead of the wedge
-# ladder, and sets BUSY_BOUND_PARKED=1 so the caller keeps that cadence's
-# tracking rather than clearing it as an ordinary busy pane.
+# ladder regardless of fresh tool progress, and sets BUSY_BOUND_PARKED=1 so the
+# caller keeps that cadence's tracking rather than clearing it as an ordinary
+# busy pane.
 busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-count-file> <hash>
   local win=$1 task=$2 busy=$3 ssf=$4 ewf=$5 h=$6 label
   BUSY_BOUND_PARKED=0
+  if [ "$busy" -eq 0 ] && status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")"; then
+    BUSY_BOUND_PARKED=1
+    busy_park_check "$win" "$task" "$h"
+    return 0
+  fi
   if [ "$busy" -eq 0 ] && busy_turn_over_age "$task"; then
-    if status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")"; then
-      BUSY_BOUND_PARKED=1
-      busy_park_check "$win" "$task" "$h"
-      return 0
-    fi
     if ! long_run_alive "$task"; then
       label="busy (no completed turn)"
       if [ -n "$LONG_RUN_ARTIFACT" ]; then
@@ -458,7 +467,7 @@ pause_resurface_due() {  # <window> <task>
     && [ "$(age_of "$STATE/.paused-resurfaced-$key")" -ge "$PAUSE_RESURFACE_SECS" ]
 }
 
-# busy_park_check: a busy pane past the turn-age bound under a declared park.
+# busy_park_check: a busy or unreadable pane under a declared park.
 # Normal mode takes handle_paused_stale exactly as an idle park does. In away mode
 # the daemon owns pause triage, so the watcher records no normal-mode pause
 # tracking and only hands off the plain stale identity once per recheck window,
@@ -478,6 +487,40 @@ busy_park_check() {  # <window> <task> <hash>
     wake "stale: $win"
   fi
   triage_log "absorbed busy (declared park, away mode, age ${PAUSE_AGE}s): $win"
+}
+
+# Capture failure is not proof of disappearance. Only the recovery-grade
+# backend classifier may confirm missing; other verdicts get a bounded
+# uncertainty window. Reuse stale delivery so the existing recovery policy
+# owns the decision, never a restart or deletion here. Suppression survives
+# watcher restarts, and a successful capture ends the episode.
+capture_failure_check() {  # <window> <task> <kind> <key>
+  local win=$1 task=$2 kind=$3 key=$4 verdict since now reason fingerprint
+  [ "$kind" != secondmate ] || return 0
+  if status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")"; then
+    busy_park_check "$win" "$task" capture-unavailable
+    return 0
+  fi
+  verdict=$(fm_backend_agent_state "$(window_backend "$win")" "$win")
+  now=$(date +%s)
+  if [ "$verdict" = missing ]; then
+    reason="stale: $win (endpoint missing; reconcile recorded task)"
+  else
+    verdict=unavailable
+    since=$(cat "$STATE/.capture-since-$key" 2>/dev/null || true)
+    case "$since" in
+      ''|*[!0-9]*) since=$now; printf '%s\n' "$since" > "$STATE/.capture-since-$key" || exit 1 ;;
+    esac
+    [ "$((now - since))" -ge "$STALE_ESCALATE_SECS" ] || return 0
+    reason="stale: $win (capture unavailable for $((now - since))s; endpoint loss unconfirmed; reconcile recorded task)"
+  fi
+  fingerprint="$verdict:$(hash_pane < "$STATE/$task.meta")"
+  [ "$(cat "$STATE/.capture-surfaced-$key" 2>/dev/null || true)" != "$fingerprint" ] || return 0
+  # Away-mode classification belongs to the daemon and needs the plain target.
+  if afk_present; then reason="stale: $win"; fi
+  fm_wake_append stale "$win" "$reason" || exit 1
+  printf '%s\n' "$fingerprint" > "$STATE/.capture-surfaced-$key" || exit 1
+  wake "$reason"
 }
 
 clear_pause_state() {  # <window>
@@ -1229,7 +1272,11 @@ EOF
     if [ "$kind" = secondmate ] && ! status_is_paused "$last"; then
       continue
     fi
-    tail40=$(fm_backend_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" 2>/dev/null) || continue
+    if ! tail40=$(fm_backend_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" 2>/dev/null); then
+      capture_failure_check "$w" "$task" "$kind" "$key"
+      continue
+    fi
+    rm -f "$STATE/.capture-since-$key" "$STATE/.capture-surfaced-$key"
     h=$(printf '%s' "$tail40" | hash_pane)
     key=$(printf '%s' "$w" | tr ':/.' '___')
     hf="$STATE/.hash-$key"
@@ -1351,8 +1398,8 @@ EOF
         # Pane busy or not yet stably stale: reset pending escalation bookkeeping,
         # unless a genuinely busy pane has gone too long with no completed turn
         # and shows no live declared long-run artifact - then route it through
-        # the same wedge timer instead of erasing it. A busy pane parked past
-        # the bound keeps its pause cadence tracking.
+        # the same wedge timer instead of erasing it. A busy declared park
+        # keeps its pause cadence tracking independently of that bound.
         busy_bound_check "$w" "$task" "$busy_now" "$ssf" "$ewf" "$h"
         if [ "$BUSY_BOUND_PARKED" -eq 0 ] && [ -e "$pf" ] && { [ "$n" -ge 2 ] || ! status_is_paused_or_captain_held "$(last_status_line "$STATE/$(window_to_task "$w" "$STATE").status")"; }; then
           clear_pause_tracking "$w"

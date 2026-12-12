@@ -2662,6 +2662,168 @@ test_afk_paused_changed_pane_hands_off_plain_stale() {
 }
 
 test_signal_reason_is_actionable_classifier
+# Failed capture must not erase an ordinary task from supervision. Keep the
+# endpoint inventory independent of capture so an API error cannot prove loss.
+capture_failure_case() {  # <name> -> sets CF_DIR, CF_WINDOW
+  local name=$1 state
+  CF_DIR=$(make_case "$name"); state="$CF_DIR/state"
+  CF_WINDOW="test:fm-$name"
+  printf 'window=%s\nkind=scout\nharness=claude\n' "$CF_WINDOW" > "$state/$name.meta"
+  printf 'working: investigating\n' > "$state/$name.status"
+  prime_status_seen "$state" "$state/$name.status"
+  append_wake "$state" signal "${name}_status" "signal: $name.status" || fail "could not seed the working event"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the working event"
+  printf 'readable\n' > "$CF_DIR/mode"
+  printf 'investigating\n' > "$CF_DIR/pane.txt"
+  mv "$CF_DIR/fakebin/tmux" "$CF_DIR/fakebin/tmux-base"
+  cat > "$CF_DIR/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+mode=$(cat "$FM_CAPTURE_MODE")
+case "$1:$mode" in
+  capture-pane:missing|capture-pane:unavailable) exit 1 ;;
+  list-windows:missing) exit 0 ;;
+  list-windows:unavailable) echo 'inventory temporarily unavailable' >&2; exit 1 ;;
+esac
+exec "$(dirname "$0")/tmux-base" "$@"
+SH
+  chmod +x "$CF_DIR/fakebin/tmux"
+}
+
+capture_failure_watch() {  # <dir> <window> -> sets CF_PID
+  local dir=$1 window=$2
+  PATH="$dir/fakebin:$PATH" FM_CAPTURE_MODE="$dir/mode" \
+    FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · investigating' \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_STATE_OVERRIDE="$dir/state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_STALE_ESCALATE_SECS=240 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$dir/watch.out" &
+  CF_PID=$!
+  await_watcher_loop "$dir/state" "$CF_PID"
+}
+
+test_missing_scout_capture_reconciles_once() {
+  local dir state window key
+  capture_failure_case missing-scout
+  dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
+  key=$(printf '%s' "$window" | tr ':/.' '___')
+  capture_failure_watch "$dir" "$window"
+  printf 'missing\n' > "$dir/mode"
+  wait_for_exit "$CF_PID" 150 || fail "an acknowledged working scout vanished without a reconciliation wake"
+  grep -F 'endpoint missing' "$dir/watch.out" >/dev/null || fail "confirmed endpoint loss was not identified"
+  grep -Fx 'working: investigating' "$state/missing-scout.status" >/dev/null || fail "capture failure rewrote task status"
+  [ "$(count_window_stale_wakes "$state" "$window")" -eq 1 ] || fail "missing scout reconciliation was not durable"
+  ack_stopped_cycle "$state" || fail "could not acknowledge missing scout reconciliation"
+  : > "$dir/watch.out"
+  capture_failure_watch "$dir" "$window"
+  wait_live "$CF_PID" 30 || fail "unchanged endpoint loss woke again after acknowledgement"
+  [ ! -s "$dir/watch.out" ] || { reap "$CF_PID"; fail "unchanged endpoint loss was not deduplicated"; }
+  # Recovery ends the episode; another disappearance must be visible again.
+  printf 'readable\n' > "$dir/mode"
+  wait_count_at_least "$state/.count-$key" 2 150 || { reap "$CF_PID"; fail "capture did not recover"; }
+  printf 'missing\n' > "$dir/mode"
+  wait_for_exit "$CF_PID" 150 || fail "a new endpoint loss was suppressed by the old episode"
+  pass "a vanished scout with an acknowledged working event gets one durable review per disappearance"
+}
+
+test_unavailable_capture_has_bounded_uncertainty() {
+  local dir state window key since
+  capture_failure_case unavailable-capture
+  dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
+  key=$(printf '%s' "$window" | tr ':/.' '___'); since="$state/.capture-since-$key"
+  printf 'unavailable\n' > "$dir/mode"
+  capture_failure_watch "$dir" "$window"
+  wait_numeric_file "$since" 150 || { reap "$CF_PID"; fail "failed capture was skipped instead of starting bounded reconciliation"; }
+  [ ! -s "$dir/watch.out" ] || { reap "$CF_PID"; fail "temporary capture failure immediately claimed endpoint loss"; }
+  printf 'readable\n' > "$dir/mode"
+  wait_count_at_least "$state/.count-$key" 2 150 || { reap "$CF_PID"; fail "temporary capture failure did not recover"; }
+  [ ! -e "$since" ] || { reap "$CF_PID"; fail "successful capture retained the old uncertainty timer"; }
+  printf 'unavailable\n' > "$dir/mode"
+  wait_numeric_file "$since" 150 || { reap "$CF_PID"; fail "a new capture failure did not start a new uncertainty timer"; }
+  [ ! -s "$dir/watch.out" ] || { reap "$CF_PID"; fail "a new temporary failure reused an expired uncertainty timer"; }
+  printf '%s\n' "$(( $(date +%s) - 300 ))" > "$since"
+  wait_for_exit "$CF_PID" 150 || fail "unavailable capture never reached bounded review"
+  grep -F 'capture unavailable' "$dir/watch.out" >/dev/null || fail "uncertain capture was not distinguished from disappearance"
+  grep -F 'endpoint missing' "$dir/watch.out" >/dev/null && fail "inventory failure was treated as confirmed disappearance"
+  ack_stopped_cycle "$state" || fail "could not acknowledge unavailable capture"
+  : > "$dir/watch.out"
+  capture_failure_watch "$dir" "$window"
+  wait_live "$CF_PID" 30 || fail "unchanged unavailable capture woke again"
+  reap "$CF_PID"
+  pass "capture and inventory failures receive bounded, deduplicated review without claiming confirmed loss"
+}
+
+test_capture_failure_preserves_pause_and_secondmate_ownership() {
+  local dir state window id
+  for id in secondmate-capture paused-capture afk-capture; do
+    capture_failure_case "$id"
+    dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
+    printf 'missing\n' > "$dir/mode"
+    case "$id" in
+      secondmate-capture)
+        printf 'window=%s\nkind=secondmate\nharness=claude\n' "$window" > "$state/$id.meta"
+        claude_busy_status "$state" "$id" 'paused: waiting for routed work' 4000 ;;
+      paused-capture) claude_busy_status "$state" "$id" 'paused: waiting for upstream' 600 ;;
+      afk-capture) : > "$state/.afk" ;;
+    esac
+    capture_failure_watch "$dir" "$window"
+    case "$id" in
+      secondmate-capture)
+        wait_live "$CF_PID" 30 || fail "a secondmate capture failure bypassed its supervision owner"
+        reap "$CF_PID" ;;
+      paused-capture)
+        wait_live "$CF_PID" 30 || fail "an ordinary declared wait lost its long review cadence on failed capture"
+        claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
+        wait_for_exit "$CF_PID" 150 || fail "a declared wait with failed capture never received its due review"
+        grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review" ;;
+      afk-capture)
+        wait_for_exit "$CF_PID" 150 || fail "missing endpoint was not handed to the away supervisor"
+        grep -Fx "stale: $window" "$dir/watch.out" >/dev/null || fail "away supervision lost the plain endpoint identity" ;;
+    esac
+  done
+  pass "capture failures preserve secondmate ownership, declared-wait cadence, and away supervision"
+}
+
+test_busy_progress_park_review() {  # stable|ticking
+  local shape=$1 dir state out window key ticker='' rc
+  window="test:fm-progress-park-$shape"
+  claude_busy_case "progress-park-$shape" "progress-park-$shape" "$window" \
+    'paused: waiting for an upstream release' 4000 old fresh
+  dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
+  key=$(printf '%s' "$window" | tr ':/.' '___')
+  if [ "$shape" = ticking ]; then
+    ( i=0; while :; do printf '* Incubating... (%ss)' "$i" > "$dir/pane.txt"; touch "$state/progress-park-$shape.turn-progress"; i=$((i + 1)); sleep 0.3; done ) &
+    ticker=$!
+  fi
+  claude_busy_watch "$dir" "$window" "$out"
+  wait_for_exit "$CB_PID" 150; rc=$?
+  [ -z "$ticker" ] || reap "$ticker"
+  [ "$rc" -eq 0 ] || fail "fresh tool progress suppressed the old declared wait on a $shape pane"
+  grep -F "stale: $window (paused " "$out" >/dev/null || fail "declared wait review lost its pause wording"
+  grep -F 'possible wedge' "$out" >/dev/null && fail "fresh-progress declared wait used the wedge ladder"
+  [ ! -e "$state/.wedge-escalations-$key" ] || fail "declared wait retained a wedge ladder"
+  ack_stopped_cycle "$state" || fail "could not acknowledge declared wait review"
+  : > "$out"
+  claude_busy_watch "$dir" "$window" "$out"
+  claude_busy_expect_quiet "$dir" "$window" "$CB_PID" "$out" "fresh progress inside the declared wait recheck interval"
+  reap "$CB_PID"
+  ack_stopped_cycle "$state" || fail "could not acknowledge intentional declared wait stop"
+  set_mtime $(( $(date +%s) - 4000 )) "$state/.paused-resurfaced-$key"
+  touch "$state/progress-park-$shape.turn-progress"
+  claude_busy_watch "$dir" "$window" "$out"
+  wait_for_exit "$CB_PID" 150 || fail "fresh progress suppressed the next declared wait interval"
+  grep -F 'possible wedge' "$out" >/dev/null && fail "next declared wait interval used the wedge ladder"
+  pass "a $shape busy pane with fresh tool progress reviews its declared wait once per interval"
+}
+
+# Run each independent counterexample even when another one fails.
+u09_failed=0
+(test_missing_scout_capture_reconciles_once) || u09_failed=1
+(test_unavailable_capture_has_bounded_uncertainty) || u09_failed=1
+(test_capture_failure_preserves_pause_and_secondmate_ownership) || u09_failed=1
+(test_busy_progress_park_review stable) || u09_failed=1
+(test_busy_progress_park_review ticking) || u09_failed=1
+[ "$u09_failed" -eq 0 ] || exit 1
+
 test_stale_is_terminal_classifier
 test_scan_captain_relevant_statuses_classifier
 test_classifier_primitives

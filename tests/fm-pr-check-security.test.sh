@@ -192,6 +192,16 @@ esac
 printf 'title:\tfixture merge request\nstate:\t%s\nauthor:\tsomeone\n' "${FM_TEST_GLAB_STATE:-opened}"
 SH
   chmod +x "$fakebin/gh" "$fakebin/gh-axi" "$fakebin/glab"
+  # PR publication assumes a readable, progressing endpoint; endpoint loss is
+  # exercised independently by fm-watch-triage.test.sh.
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  capture-pane) printf 'PR fixture activity %s\n' "$$" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
   ln -s "$REAL_NODE" "$fakebin/node"
   : > "$dir/gh.log"
   : > "$dir/gh-axi.log"
@@ -1006,7 +1016,7 @@ SH
     set -e
     wait "$direct_pid" || fail "concurrent direct arming failed"
     [ "$rc" -eq 0 ] || fail "concurrent watcher did not complete"
-    grep -q '^check: .*: merged$' "$dir/watch.out" || fail "concurrent watcher never saw complete poll"
+    grep -q '^check: .*: merged$' "$dir/watch.out" || fail "concurrent watcher never saw complete poll: $(cat "$dir/watch.out" "$dir/watch.err")"
     [ ! -s "$dir/watch.err" ] || fail "concurrent watcher observed a partial artifact error"
     if [ -e "$dir/home/state/task-a.check.sh" ]; then
       cmp -s "$POLL" "$dir/home/state/task-a.check.sh" || fail "concurrent publication check bytes changed"
