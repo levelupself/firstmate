@@ -171,6 +171,201 @@ SH
   pass "TERM during nested command substitution exits through watcher cleanup"
 }
 
+
+# Exercise the public checkpoint beside an owned synthetic watcher, so each
+# process group can be tested without starting a fleet runtime.
+make_deadline_fixture() {
+  local dir=$1 tool path
+  mkdir -p "$dir/bin" "$dir/path"
+  cp "$CHECKPOINT" "$dir/bin/fm-watch-checkpoint.sh"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$dir/bin/"
+  for tool in bash dirname mktemp rm perl grep cat sleep; do
+    path=$(command -v "$tool")
+    ln -s "$path" "$dir/path/$tool"
+  done
+  cat > "$dir/bin/fm-watch.sh" <<'SH'
+#!/usr/bin/env perl
+$SIG{TERM} = "IGNORE";
+my $child = fork;
+die "fork" unless defined $child;
+if (!$child) {
+  open my $f, ">", "$ENV{FM_TEST_DEADLINE_DIR}/descendant" or die $!;
+  print {$f} "$$\n"; close $f;
+  sleep 30;
+  exit;
+}
+open my $f, ">", "$ENV{FM_TEST_DEADLINE_DIR}/watcher" or die $!;
+print {$f} "$$\n"; close $f;
+sleep 30;
+SH
+  chmod +x "$dir/bin/fm-watch.sh"
+}
+
+# A zombie cannot execute or retain resources; some container init processes
+# defer reaping grandchildren, so assert liveness rather than PID existence.
+deadline_pid_alive() {
+  local stat
+  stat=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$stat" in ''|Z*) return 1 ;; esac
+}
+
+run_deadline_case() {
+  local mode=$1 action=$2 dir pid i rc watcher child survivor=0 seconds=2
+  if [ "$mode" != fallback ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+    echo 'note: no installed timeout utility; exercising the portable fallback'
+    return 0
+  fi
+  dir=$(make_home "deadline-$mode-$action")
+  make_deadline_fixture "$dir"
+  if [ "$mode" != fallback ]; then
+    ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/$([ "$mode" = installed ] && echo timeout || echo gtimeout)"
+  fi
+  [ "$action" = deadline ] || seconds=30
+  set -m
+  PATH="$dir/path" FM_TEST_DEADLINE_DIR="$dir" \
+    "$dir/bin/fm-watch-checkpoint.sh" --seconds "$seconds" >"$dir/out" 2>"$dir/err" &
+  pid=$!
+  set +m
+  for ((i=0; i<100; i++)); do
+    [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] && break
+    sleep 0.02
+  done
+  [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] || fail "$mode fixture never started"
+  watcher=$(cat "$dir/watcher"); child=$(cat "$dir/descendant")
+  case "$action" in
+    TERM|HUP|INT) kill -"$action" "$pid" ;;
+    group-TERM) kill -TERM -- "-$pid" ;;
+  esac
+  for ((i=0; i<250; i++)); do
+    deadline_pid_alive "$pid" || break
+    sleep 0.02
+  done
+  if deadline_pid_alive "$pid"; then
+    survivor=1
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  rc=0
+  wait "$pid" 2>/dev/null || rc=$?
+  for ((i=0; i<100; i++)); do
+    if ! deadline_pid_alive "$watcher" && ! deadline_pid_alive "$child"; then break; fi
+    sleep 0.02
+  done
+  if deadline_pid_alive "$watcher" || deadline_pid_alive "$child"; then
+    survivor=1
+  fi
+  # Only PIDs emitted by the fixture we launched are eligible for cleanup.
+  kill -KILL "$watcher" "$child" 2>/dev/null || true
+  [ "$survivor" = 0 ] || fail "$mode $action left an owned process alive beyond deadline plus grace"
+  case "$action" in
+    TERM|group-TERM) expect_code 143 "$rc" "$mode cancellation status" ;;
+    INT) expect_code 130 "$rc" "$mode cancellation status" ;;
+    HUP) expect_code 129 "$rc" "$mode cancellation status" ;;
+    deadline)
+      expect_code 124 "$rc" "$mode deadline status"
+      assert_contains "$(cat "$dir/out")" 'checkpoint: no actionable wake' "$mode lost quiet timeout distinction"
+      ;;
+  esac
+  pass "$mode checkpoint $action retires its resistant watcher and descendant"
+}
+
+test_checkpoint_hard_deadlines() {
+  run_deadline_case installed deadline
+  run_deadline_case installed-gtimeout deadline
+  run_deadline_case fallback deadline
+}
+
+test_checkpoint_cancellation() {
+  run_deadline_case fallback TERM
+  run_deadline_case fallback HUP
+  run_deadline_case fallback INT
+  run_deadline_case fallback group-TERM
+  run_deadline_case installed TERM
+  run_deadline_case installed INT
+}
+
+test_checkpoint_signal_exit() {
+  local dir rc mode output
+  for mode in installed fallback; do
+    if [ "$mode" = installed ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+      continue
+    fi
+    for output in quiet actionable; do
+      dir=$(make_home "deadline-signal-$mode-$output")
+      make_deadline_fixture "$dir"
+      if [ "$mode" = installed ]; then
+        ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/timeout"
+      fi
+      {
+        printf '#!/usr/bin/env perl\n'
+        [ "$output" = quiet ] || printf '$|=1; print "signal: before death\\n";\n'
+        printf 'kill "KILL", $$;\n'
+      } > "$dir/bin/fm-watch.sh"
+      rc=0
+      PATH="$dir/path" "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" || rc=$?
+      expect_code 137 "$rc" "$mode $output signal death status"
+      if [ "$output" = actionable ]; then
+        assert_contains "$(cat "$dir/out")" "signal: before death" "fixture did not emit actionable output"
+      fi
+    done
+  done
+  pass "checkpoint preserves watcher signal death even after partial actionable output"
+}
+
+test_custom_check_hard_deadlines() {
+  local mode dir pid i rc survivor watcher child
+  for mode in installed fallback; do
+    if [ "$mode" = installed ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+      continue
+    fi
+    dir=$(make_home "custom-deadline-$mode")
+    make_deadline_fixture "$dir"
+    # Reuse the resistant process and descendant through the production capture
+    # interface; this intentionally does not use the compatibility run_check.
+    printf '#!/usr/bin/env bash\nexec perl "%s/bin/fm-watch.sh"\n' "$dir" > "$dir/check.sh"
+    FM_HOME="$dir" FM_CHECK_TIMEOUT=1 FM_CHECK_FORCE_FALLBACK="$([ "$mode" = fallback ] && echo 1 || echo 0)" \
+      FM_TEST_DEADLINE_DIR="$dir" bash -c '
+        . "$1"
+        trap "fm_active_check_stop; fm_check_output_cleanup" EXIT
+        run_check_capture "$2"
+      ' _ "$WATCH" "$dir/check.sh" >"$dir/out" 2>"$dir/err" &
+    pid=$!
+    for ((i=0; i<100; i++)); do
+      [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] && break
+      sleep 0.02
+    done
+    [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] || fail "$mode custom check never started"
+    watcher=$(cat "$dir/watcher"); child=$(cat "$dir/descendant")
+    for ((i=0; i<250; i++)); do
+      deadline_pid_alive "$pid" || break
+      sleep 0.02
+    done
+    survivor=0
+    if deadline_pid_alive "$pid"; then
+      survivor=1
+      kill -TERM "$pid" 2>/dev/null || true
+      # Release the blocked capture so its normal cleanup and wait can finish.
+      kill -KILL "$watcher" "$child" 2>/dev/null || true
+    fi
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    if deadline_pid_alive "$watcher" || deadline_pid_alive "$child"; then survivor=1; fi
+    kill -KILL "$watcher" "$child" 2>/dev/null || true
+    [ "$survivor" = 0 ] || fail "$mode production check exceeded deadline plus grace"
+    expect_code 0 "$rc" "$mode bounded custom check capture"
+    pass "$mode production capture bounds resistant checks and descendants"
+  done
+}
+
+# Optional function selection keeps adversarial regressions independently runnable.
+if [ "$#" -gt 0 ]; then
+  "$@"
+  exit
+fi
+
+test_checkpoint_hard_deadlines
+test_checkpoint_cancellation
+test_checkpoint_signal_exit
+test_custom_check_hard_deadlines
 test_quiet_checkpoint_exits_124_cleanly
 test_signal_passes_through_and_exits_zero
 test_registered_check_uses_preserved_watcher_environment

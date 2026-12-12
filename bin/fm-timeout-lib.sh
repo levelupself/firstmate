@@ -10,6 +10,11 @@
 #       "gtimeout", "perl", or "bash". Set FM_TIMEOUT_MECHANISM_OVERRIDE=bash
 #       to force the dependency-free fallback.
 #
+#   fm_exec_perl_timeout <seconds> <command> [args...]
+#       Exec-only supervisor for an owner that records its PID and forwards
+#       cancellation. Retires the owned command group with 0.2s TERM grace,
+#       reaps the child, and preserves signal-derived status.
+#
 #   fm_run_timed <seconds> <command> [args...]
 #       Runs the command with a hard bound. Exit status is the command's own,
 #       except 124, which means the bound was hit (GNU timeout's convention,
@@ -39,6 +44,54 @@ fm_timeout_mechanism() {
   else
     printf 'bash\n'
   fi
+}
+
+# Exec-only primitive for owners that retain the supervisor PID and forward
+# cancellation to it. The supervisor owns a separate command group, retires it
+# on deadline/cancellation/return, reaps its direct child, and decodes signals.
+fm_exec_perl_timeout() {  # <seconds> <command...>
+  # shellcheck disable=SC2016 # Perl, not the calling shell, expands this program.
+  exec perl -MPOSIX=:signal_h -e '
+    my $seconds = shift;
+    my $mask = POSIX::SigSet->new(SIGHUP, SIGINT, SIGTERM, SIGALRM);
+    my $old = POSIX::SigSet->new;
+    sigprocmask(SIG_BLOCK, $mask, $old) or die "sigprocmask: $!";
+    my $pid = fork;
+    die "fork: $!" unless defined $pid;
+    if (!$pid) {
+      setpgrp(0, 0) or die "setpgrp: $!";
+      sigprocmask(SIG_SETMASK, $old) or die "sigprocmask: $!";
+      exec @ARGV;
+      die "exec: $!";
+    }
+    # Either side can win the fork race; the child also establishes its group
+    # before exec, while signals remain blocked in both processes.
+    setpgrp($pid, $pid);
+    my $retire = sub {
+      alarm 0;
+      $SIG{HUP} = $SIG{INT} = $SIG{TERM} = $SIG{ALRM} = "IGNORE";
+      if (kill "TERM", -$pid) {
+        select undef, undef, undef, 0.2;
+        kill "KILL", -$pid;
+      }
+    };
+    my $stop = sub {
+      my $rc = shift;
+      $retire->();
+      waitpid $pid, 0;
+      exit $rc;
+    };
+    $SIG{ALRM} = sub { $stop->(124) };
+    $SIG{HUP} = sub { $stop->(129) };
+    $SIG{INT} = sub { $stop->(130) };
+    $SIG{TERM} = sub { $stop->(143) };
+    alarm $seconds;
+    sigprocmask(SIG_SETMASK, $old) or die "sigprocmask: $!";
+    waitpid $pid, 0;
+    my $status = $?;
+    $retire->();
+    exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
+  ' "$@"
 }
 
 fm_run_bash_timeout() {

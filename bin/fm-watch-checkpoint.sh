@@ -5,6 +5,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SECONDS_ARG=${FM_CODEX_WATCH_CHECKPOINT:-180}
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -13,6 +15,7 @@ Usage: fm-watch-checkpoint.sh [--seconds <n>]
 Run bin/fm-watch.sh in the foreground for a bounded checkpoint.
 On an actionable watcher wake, pass through the watcher output and exit 0.
 On a quiet checkpoint, print "checkpoint: no actionable wake within <n>s" and exit 124.
+Cancellation retires the owned watcher and returns 128 plus the signal number.
 EOF
 }
 
@@ -49,44 +52,100 @@ ERR=$(mktemp "${TMPDIR:-/tmp}/fm-watch-checkpoint.err.XXXXXX") || {
   rm -f "$OUT"
   exit 1
 }
-trap 'rm -f "$OUT" "$ERR"' EXIT
+COMMAND_STATUS=$(mktemp "${TMPDIR:-/tmp}/fm-watch-checkpoint.status.XXXXXX") || {
+  rm -f "$OUT" "$ERR"
+  exit 1
+}
+trap 'rm -f "$OUT" "$ERR" "$COMMAND_STATUS"' EXIT
 
-run_with_perl_timeout() {
-  perl -e '
-    my $seconds = shift;
-    my $pid = fork;
-    die "fork failed\n" unless defined $pid;
-    if (!$pid) {
-      setpgrp(0, 0);
-      exec @ARGV;
-      die "exec failed: $!\n";
-    }
-    local $SIG{ALRM} = sub {
-      kill "TERM", -$pid;
-      select undef, undef, undef, 0.2;
-      kill "KILL", -$pid;
-      exit 124;
-    };
-    alarm $seconds;
-    waitpid $pid, 0;
-    exit($? >> 8);
-  ' "$SECONDS_ARG" "$SCRIPT_DIR/fm-watch.sh"
+CHECKPOINT_PID=
+CANCEL_RC=
+checkpoint_retire() {
+  [ -n "$CHECKPOINT_PID" ] || return 0
+  # timeout can return as soon as its direct shell dies on TERM, leaving a
+  # resistant descendant behind before its own kill-after timer ever fires.
+  if kill -0 -- "-$CHECKPOINT_PID" 2>/dev/null; then
+    # Deadline/cancellation already sent a terminating signal. Sending another
+    # TERM can interrupt the watcher's EXIT cleanup before it releases its lock.
+    if [ -z "$CANCEL_RC" ] && [ "${RC:-0}" -ne 124 ]; then
+      kill -TERM -- "-$CHECKPOINT_PID" 2>/dev/null || true
+    fi
+    sleep 1
+    kill -KILL -- "-$CHECKPOINT_PID" 2>/dev/null || true
+  fi
+  wait "$CHECKPOINT_PID" 2>/dev/null || true
+  CHECKPOINT_PID=
 }
 
-set +e
-if command -v timeout >/dev/null 2>&1; then
-  timeout "$SECONDS_ARG" "$SCRIPT_DIR/fm-watch.sh" >"$OUT" 2>"$ERR"
-  RC=$?
-elif command -v gtimeout >/dev/null 2>&1; then
-  gtimeout "$SECONDS_ARG" "$SCRIPT_DIR/fm-watch.sh" >"$OUT" 2>"$ERR"
-  RC=$?
-else
-  run_with_perl_timeout >"$OUT" 2>"$ERR"
-  RC=$?
-fi
-set -e
+checkpoint_cancel() {
+  local signal=$1 status=$2
+  CANCEL_RC=${CANCEL_RC:-$status}
+  # Before the fork, keep caught dispositions so the child cannot inherit an
+  # ignored TERM. Once its PID is known, repeated signals must not break wait.
+  if [ -n "$CHECKPOINT_PID" ]; then
+    trap '' HUP INT TERM
+    kill -"$signal" "$CHECKPOINT_PID" 2>/dev/null || true
+  fi
+}
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+checkpoint_cleanup() {
+  local status=$?
+  checkpoint_retire
+  rm -f "$OUT" "$ERR" "$COMMAND_STATUS"
+  exit "${CANCEL_RC:-$status}"
+}
+trap checkpoint_cleanup EXIT
+trap 'checkpoint_cancel HUP 129' HUP
+trap 'checkpoint_cancel INT 130' INT
+trap 'checkpoint_cancel TERM 143' TERM
 
-if grep -E '^(signal:|stale:|check:|context:|heartbeat($|:))' "$OUT" >/dev/null 2>&1; then
+TIMEOUT_RUNNER=
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_RUNNER=timeout
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_RUNNER=gtimeout
+fi
+
+run_checkpoint() {
+  if [ -z "$TIMEOUT_RUNNER" ]; then
+    fm_exec_perl_timeout "$SECONDS_ARG" "$SCRIPT_DIR/fm-watch.sh"
+  fi
+  # Record the command result to distinguish its own signal death from GNU
+  # timeout killing its entire group (137) after the deadline plus grace.
+  # shellcheck disable=SC2016 # The child shell expands these variables.
+  exec "$TIMEOUT_RUNNER" -k 1 "$SECONDS_ARG" bash -c '
+    status_file=$1
+    shift
+    "$@"
+    rc=$?
+    printf "%s\n" "$rc" > "$status_file"
+    exit "$rc"
+  ' _ "$COMMAND_STATUS" "$SCRIPT_DIR/fm-watch.sh"
+}
+
+# Keep the supervisor as a direct child with an owned group and a retained PID.
+# Asynchronous wait lets Bash handle cancellation immediately, rather than
+# deferring its trap until a foreground external command eventually returns.
+set -m
+run_checkpoint >"$OUT" 2>"$ERR" &
+CHECKPOINT_PID=$!
+set +m
+# A signal can arrive between the fork and recording its PID.
+[ -z "$CANCEL_RC" ] || checkpoint_cancel TERM "$CANCEL_RC"
+RC=0
+wait "$CHECKPOINT_PID" 2>/dev/null || RC=$?
+if [ -n "$CANCEL_RC" ]; then
+  checkpoint_retire
+  exit "$CANCEL_RC"
+fi
+checkpoint_retire
+CHECKPOINT_PID=
+trap - HUP INT TERM
+if [ -n "$TIMEOUT_RUNNER" ] && [ "$RC" -eq 137 ] && [ ! -s "$COMMAND_STATUS" ]; then
+  RC=124
+fi
+
+if { [ "$RC" -eq 0 ] || [ "$RC" -eq 124 ]; } && grep -E '^(signal:|stale:|check:|context:|heartbeat($|:))' "$OUT" >/dev/null 2>&1; then
   cat "$OUT"
   [ ! -s "$ERR" ] || cat "$ERR" >&2
   exit 0
