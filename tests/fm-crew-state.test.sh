@@ -562,6 +562,49 @@ test_ci_ready_done_log_beats_monitoring_run() {
   pass "ci-ready status log beats monitoring run"
 }
 
+test_ci_ready_done_log_does_not_complete_new_validation() {
+  reset_fakes
+  local d short step logs out results=
+  d=$(new_case ci-ready-new-validation)
+  make_repo_on_branch "$d/wt" fm/feat-ci-new
+  short=$(git -C "$d/wt" rev-parse --short=7 HEAD)
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-ci-new.meta" "window=fm:fm-feat-ci-new" "worktree=$d/wt" "kind=ship"
+  printf 'done: PR https://github.com/o/r/pull/2 checks green\n' > "$d/state/feat-ci-new.status"
+  FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-ci-new)"
+  out=$(run_crew_state "$d" feat-ci-new)
+  assert_contains "$out" "state: done" "prior CI-monitoring run is ready"
+
+  # A distinct validation at the same head must outrank the prior ready event,
+  # whether the CI log is empty or contains no recognized readiness marker.
+  for step in review test; do
+    for logs in '' 'CI log unavailable'; do
+      FM_FAKE_AXI_STATUS=$(run_running fm/feat-ci-new | sed "s/01RUN/02RUN/; s/review,running/$step,running/")
+      FM_FAKE_CI_LOGS=$logs
+      out=$(run_crew_state "$d" feat-ci-new)
+      results="${results}full-$step-${logs:-empty}: $out"$'\n'
+    done
+  done
+
+  # A runs-list row proves activity and code identity, but cannot prove that
+  # this run is in CI monitoring. Another branch's CI state cannot supply it.
+  FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/other-crew)"
+  FM_FAKE_RUNS_LIST="running    fm/feat-ci-new $short  2026-12-12 12:00"
+  FM_FAKE_CI_LOGS='all CI checks passed - still monitoring until merged or closed'
+  out=$(run_crew_state "$d" feat-ci-new)
+  results="${results}coarse: $out"
+
+  assert_not_contains "$results" "state: done" "prior readiness cannot complete a new non-CI or phase-unknown run"
+  for step in review test; do
+    for logs in '' 'CI log unavailable'; do
+      assert_contains "$results" "full-$step-${logs:-empty}: state: working · source: run-step" \
+        "new $step run remains authoritative"
+    done
+  done
+  assert_contains "$results" "coarse: state: working · source: run-step" "coarse running row remains authoritative"
+  pass "prior checks-green event cannot complete new validation at the same head"
+}
+
 # Regression for the PR #252 incident: the crew's own status log never got a
 # "done: ... checks green" line (log_reports_ci_ready above does not apply),
 # but the ci step's log tail shows CI is actually green and only waiting on
@@ -859,10 +902,10 @@ EOF
 )"
   FM_FAKE_CI_LOGS="CI checks running, waiting for results..."
   local out; out=$(run_crew_state "$d" feat-coarseready)
-  assert_contains "$out" "state: done" "coarse ready status -> done"
-  assert_contains "$out" "source: status-log" "coarse ready status remains status-log sourced"
-  assert_not_contains "$out" "state: working" "coarse ready status must not be suppressed by another branch log"
-  pass "coarse run does not probe another branch's ci log"
+  assert_contains "$out" "state: working" "coarse running status cannot establish CI monitoring"
+  assert_contains "$out" "source: run-step" "coarse running status remains authoritative"
+  assert_not_contains "$out" "state: done" "another branch's CI log cannot establish readiness"
+  pass "coarse running state is not overridden by old readiness or another branch's ci log"
 }
 
 # A different-branch run with NO matching runs-list row must NOT be
@@ -1767,6 +1810,7 @@ test_genuine_parked_not_superseded
 test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded
 test_ci_ready_done_log_beats_monitoring_run
+test_ci_ready_done_log_does_not_complete_new_validation
 test_ci_monitoring_checks_green_surfaces_done
 test_top_level_ci_checks_green_surfaces_done
 test_ci_monitoring_no_checks_terminal_surfaces_done
