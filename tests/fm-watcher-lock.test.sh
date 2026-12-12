@@ -1449,9 +1449,7 @@ test_coordination_live() {
     printf "%s\n" "$2" > "$STATE/.fixture.lock/pid"
     fm_pid_identity "$2" > "$STATE/.fixture.lock/pid-identity" || exit 10
     touch -t 200001010000 "$STATE/.fixture.lock"
-    rc=0
-    fm_lock_acquire_wait "$STATE/.fixture.lock" 0 || rc=$?
-    [ "$rc" -eq 75 ] || exit 11
+    fm_lock_try_acquire "$STATE/.fixture.lock" && exit 11
     [ "$(cat "$STATE/.fixture.lock/pid")" = "$2" ] || exit 12
     # An unreadable identity is insufficient evidence of death or PID reuse.
     fm_pid_identity() { return 1; }
@@ -1476,6 +1474,31 @@ test_coordination_recorded() {
     [ -L "$STATE/.fixture.lock" ] || exit 13
   ' _ "$LIB" || fail "generic acquisition/release is not bound to process incarnation"
   pass "coordination: acquisition records incarnation and release preserves another owner"
+}
+
+test_coordination_serialized() {
+  local dir state
+  dir=$(make_case coordination-serialized)
+  state="$dir/state"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    owner="$STATE/.watch.lock.owner.old"
+    mkdir "$owner"
+    printf "99999999\n" > "$owner/pid"
+    printf "old-incarnation\n" > "$owner/pid-identity"
+    ln -s "$owner" "$STATE/.watch.lock"
+    _fm_recovery_marker_publish() {
+      # A contender must not acquire the target while stale removal owns its
+      # recovery-publication boundary, even though the old owner is dead.
+      ( fm_lock_try_acquire "$STATE/.watch.lock" ) && exit 11
+      printf "published\n" > "$STATE/publication"
+    }
+    fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$STATE/.watch.lock" downtime "$owner" 99999999 old-incarnation || exit 12
+    [ -e "$STATE/publication" ] || exit 13
+    [ ! -e "$STATE/.watch.lock" ] && [ ! -L "$STATE/.watch.lock" ] || exit 14
+    [ ! -e "$STATE/.watch.lock.steal" ] && [ ! -L "$STATE/.watch.lock.steal" ] || exit 15
+  ' _ "$LIB" || fail "stale watcher removal was not serialized with acquisition"
+  pass "coordination: stale removal excludes acquisition through recovery publication"
 }
 
 test_coordination_replacement() {
@@ -1547,7 +1570,7 @@ if [ "${1:-}" = --case ]; then
   case "${2:-}" in test_*) "$2"; exit $? ;; *) exit 2 ;; esac
 fi
 if [ "${1:-}" = --coordination ]; then
-  for coordination_case in ${2:-reused zombie bounded callers live recorded replacement}; do
+  for coordination_case in ${2:-reused zombie bounded callers live recorded serialized replacement}; do
     "test_coordination_$coordination_case"
   done
   exit 0
@@ -1588,6 +1611,6 @@ test_watch_stands_down_at_once_behind_recorded_peer
 test_cycle_exit_ledger_links_successor_and_stays_bounded
 test_stopped_watcher_is_live_but_stale_then_exit_is_classified
 
-for coordination_case in reused zombie bounded callers live recorded replacement; do
+for coordination_case in reused zombie bounded callers live recorded serialized replacement; do
   "test_coordination_$coordination_case"
 done
