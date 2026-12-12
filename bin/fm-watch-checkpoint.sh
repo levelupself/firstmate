@@ -87,6 +87,7 @@ checkpoint_cancel() {
     kill -"$signal" "$CHECKPOINT_PID" 2>/dev/null || true
   fi
 }
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
 checkpoint_cleanup() {
   local status=$?
   checkpoint_retire
