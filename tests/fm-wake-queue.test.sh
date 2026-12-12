@@ -542,7 +542,7 @@ test_sequence_high_water_survives_empty_queue() {
 test_sequence_publication_and_crash_recovery() {
   local mode dir state fakebin real_mv failed=0
   real_mv=$(command -v mv) || fail "cannot locate mv for sequence publication fixture"
-  for mode in counter high-water row; do
+  for mode in counter high-water counter-published; do
     (
       dir=$(make_case "sequence-crash-$mode")
       state="$dir/state"
@@ -553,40 +553,32 @@ test_sequence_publication_and_crash_recovery() {
         || fail "$mode: first presentation failed"
       ack_drain_err "$state" "$dir/old.err" || fail "$mode: first acknowledgement failed"
       case "$mode" in
-        counter|high-water)
+        counter|high-water|counter-published)
           cat > "$fakebin/mv" <<'SH'
 #!/usr/bin/env bash
 last=${!#}
 case "$last" in
-  "$FM_TEST_SEQUENCE_DEST") exit 1 ;;
+  "$FM_TEST_SEQUENCE_DEST")
+    [ "${FM_TEST_PUBLISH_FIRST:-0}" = 0 ] || "$FM_TEST_REAL_MV" "$@" || exit 1
+    exit 1
+    ;;
 esac
 exec "$FM_TEST_REAL_MV" "$@"
 SH
           chmod +x "$fakebin/mv"
-          if [ "$mode" = counter ]; then
+          if [ "$mode" != high-water ]; then
             export FM_TEST_SEQUENCE_DEST="$state/.wake-queue.seq"
           else
             export FM_TEST_SEQUENCE_DEST="$state/.wake-queue.high-water"
           fi
           if PATH="$fakebin:$PATH" FM_TEST_REAL_MV="$real_mv" \
+            FM_TEST_PUBLISH_FIRST="$(if [ "$mode" = counter-published ]; then echo 1; else echo 0; fi)" \
             append_wake "$state" check interrupted 'check: must not commit'; then
             fail "$mode: failed atomic counter publication reported success"
           fi
-          [ "$(cat "$state/.wake-queue.seq")" = 1 ] \
+          [ "$(cat "$state/.wake-queue.seq")" = "$(if [ "$mode" = counter-published ]; then echo 2; else echo 1; fi)" ] \
             || fail "$mode: failed publication damaged the prior counter"
           [ ! -s "$state/.wake-queue" ] || fail "$mode: row committed after failed counter publication"
-          ;;
-        row)
-          # A crash after allocation but before append leaves a reservation.
-          # An append error reaches that exact boundary without killing a process.
-          rm "$state/.wake-queue"
-          mkdir "$state/.wake-queue"
-          if append_wake "$state" check interrupted 'check: must not commit'; then
-            fail "row: failed row append reported success"
-          fi
-          rmdir "$state/.wake-queue"
-          [ "$(cat "$state/.wake-queue.seq")" = 2 ] \
-            || fail "row: interrupted append did not reserve its sequence"
           ;;
       esac
       append_wake "$state" check new 'check: after interrupted publication' \
@@ -944,10 +936,17 @@ test_historical_annotation_skips_announced_status() {
   pass "historical annotations replay nothing already announced and keep everything new"
 }
 
-test_sequence_recovery_preserves_unpresented_rows
-test_sequence_high_water_survives_empty_queue
-test_sequence_publication_and_crash_recovery
-test_sequence_ambiguity_refuses_reset
+sequence_regressions_failed=0
+for sequence_test in \
+  test_sequence_recovery_preserves_unpresented_rows \
+  test_sequence_high_water_survives_empty_queue \
+  test_sequence_publication_and_crash_recovery \
+  test_sequence_ambiguity_refuses_reset
+do
+  ("$sequence_test") || sequence_regressions_failed=1
+done
+[ "$sequence_regressions_failed" -eq 0 ] || fail "wake sequence safety regressions failed"
+
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_self_announced_append_guards
 test_historical_annotation_skips_announced_status
