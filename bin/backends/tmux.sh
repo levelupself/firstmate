@@ -52,8 +52,8 @@ fm_backend_tmux_send_key() {  # <target> <key>
 
 # fm_backend_tmux_send_text_submit: type <text> into <target> once, then
 # submit with Enter, retried (Enter only, never retyped) until the composer
-# clears. Re-exports fm_tmux_submit_core (bin/fm-tmux-lib.sh) verbatim; see
-# that file for the composer-verification contract and echoed verdicts.
+# clears. Pins the destination before calling fm_tmux_submit_core; see
+# bin/fm-tmux-lib.sh for resolution and the composer-verification contract.
 fm_backend_tmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
   local pane
   pane=$(fm_tmux_resolve_pane "$1") || return 1
