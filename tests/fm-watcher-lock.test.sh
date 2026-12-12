@@ -1346,6 +1346,154 @@ test_msys_pid_identity_uses_proc() {
   pass "MSYS process identity uses compatible /proc fields"
 }
 
+
+# Deterministic process tables keep PID reuse and zombie recovery independent of
+# scheduler timing, while the real test shell remains the acquiring process.
+test_coordination_reused() {
+  local dir state
+  dir=$(make_case coordination-reused)
+  state="$dir/state"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_pid_alive() { return 0; }
+    fm_pid_identity() { printf "incarnation-%s\n" "$1"; }
+    for lock in "$STATE/.wake-queue.lock" "$STATE/.watcher-down.lock"; do
+      mkdir "$lock"
+      printf "4242\n" > "$lock/pid"
+      printf "old-incarnation\n" > "$lock/pid-identity"
+      fm_lock_try_acquire "$lock" || exit 11
+      fm_lock_release "$lock"
+    done
+  ' _ "$LIB" || fail "generic queue/recovery locks did not recover a reused live PID"
+  pass "coordination: queue and recovery locks reject reused PID ownership"
+}
+
+test_coordination_zombie() {
+  local dir state
+  dir=$(make_case coordination-zombie)
+  state="$dir/state"
+  write_fake_proc_identity "$dir/proc" "$$" 123
+  sed 's/) S /) Z /' "$dir/proc/$$/stat" > "$dir/stat"
+  mv "$dir/stat" "$dir/proc/$$/stat"
+  # kill -0 on the test shell succeeds; the process table must override it.
+  FM_PROC_ROOT_OVERRIDE="$dir/proc" FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_pid_alive "$2" && exit 11
+    mkdir "$STATE/.wake-queue.lock"
+    printf "%s\n" "$2" > "$STATE/.wake-queue.lock/pid"
+    fm_lock_try_acquire "$STATE/.wake-queue.lock" || exit 12
+    fm_lock_release "$STATE/.wake-queue.lock"
+  ' _ "$LIB" "$$" || fail "a zombie PID still blocks generic lock acquisition"
+  pass "coordination: zombie holders are reclaimable"
+}
+
+test_coordination_bounded() {
+  local dir state rc
+  dir=$(make_case coordination-bounded)
+  state="$dir/state"
+  # Use a live legacy owner: missing incarnation evidence must not permit theft.
+  mkdir "$state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$state/.wake-queue.lock/pid"
+  rc=0
+  FM_STATE_OVERRIDE="$state" timeout 5 bash -c '
+    . "$1"
+    fm_lock_acquire_wait "$STATE/.wake-queue.lock" 1
+  ' _ "$LIB" > "$dir/out" 2> "$dir/err" || rc=$?
+  [ "$rc" -eq 75 ] || fail "bounded acquisition did not return unavailable (75), got $rc"
+  grep -F 'lock unavailable:' "$dir/err" >/dev/null || fail "bounded acquisition did not explain the unavailable lock"
+  [ "$(cat "$state/.wake-queue.lock/pid")" = "$$" ] || fail "bounded acquisition stole a live legacy holder"
+  pass "coordination: bounded waits report unavailable and preserve live legacy holders"
+}
+
+test_coordination_recorded() {
+  local dir state
+  dir=$(make_case coordination-recorded)
+  state="$dir/state"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_lock_try_acquire "$STATE/.fixture.lock" || exit 10
+    expected=$(fm_pid_identity "${BASHPID:-$$}") || exit 11
+    [ "$(cat "$STATE/.fixture.lock/pid-identity")" = "$expected" ] || exit 12
+    # A late release by a reused PID must preserve the replacement record.
+    printf "another-incarnation\n" > "$STATE/.fixture.lock/pid-identity"
+    fm_lock_release "$STATE/.fixture.lock"
+    [ -L "$STATE/.fixture.lock" ] || exit 13
+  ' _ "$LIB" || fail "generic acquisition/release is not bound to process incarnation"
+  pass "coordination: acquisition records incarnation and release preserves another owner"
+}
+
+test_coordination_replacement() {
+  local dir state home fakebin owner successor unrelated arm i identity
+  dir=$(make_case coordination-replacement)
+  state="$dir/state"
+  home="$dir/home"
+  fakebin="$dir/fakebin"
+  owner="$state/.watch.lock.owner.old"
+  successor="$state/.watch.lock.owner.successor"
+  mkdir -p "$home/data" "$owner" "$successor"
+  mark_pr_check_migration_complete "$state"
+  sleep 300 &
+  unrelated=$!
+  identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$unrelated")
+  printf '%s\n' "$$" > "$owner/pid"
+  printf 'old-incarnation\n' > "$owner/pid-identity"
+  printf '%s\n' "$unrelated" > "$successor/pid"
+  printf '%s\n' "$identity" > "$successor/pid-identity"
+  for record in "$owner" "$successor"; do
+    printf '%s\n' "$home" > "$record/fm-home"
+    printf '%s\n' "$WATCH" > "$record/watcher-path"
+  done
+  ln -s "$owner" "$state/.watch.lock"
+  touch "$state/.last-watcher-beat"
+  # Replace A after restart reads A pid but before it checks/clears A. The
+  # successor is live and identity-matched; it must survive the entire restart.
+  cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  "$RACE_STATE/.watch.lock/pid"|"$RACE_OWNER/pid")
+    if [ ! -e "$RACE_STATE/replaced" ]; then
+      /bin/cat "$@"
+      rm "$RACE_STATE/.watch.lock"
+      ln -s "$RACE_SUCCESSOR" "$RACE_STATE/.watch.lock"
+      touch "$RACE_STATE/replaced"
+      exit 0
+    fi
+    ;;
+esac
+exec /bin/cat "$@"
+SH
+  chmod +x "$fakebin/cat"
+  PATH="$fakebin:$PATH" RACE_STATE="$state" RACE_OWNER="$owner" RACE_SUCCESSOR="$successor" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_ARM_CONFIRM_TIMEOUT=1 FM_ARM_ATTACH_POLL=0.1 \
+    "$WATCH_ARM" --restart > "$dir/out" 2> "$dir/err" &
+  arm=$!
+  i=0
+  while [ "$i" -lt 80 ]; do
+    grep -F 'watcher: attached' "$dir/out" >/dev/null 2>&1 && break
+    [ ! -e "$state/replaced" ] || [ "$(readlink "$state/.watch.lock")" = "$successor" ] || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill "$arm" 2>/dev/null || true
+  wait "$arm" 2>/dev/null || true
+  kill "$unrelated" 2>/dev/null || true
+  wait "$unrelated" 2>/dev/null || true
+  [ -e "$state/replaced" ] || fail "restart replacement interleaving did not execute"
+  [ "$(readlink "$state/.watch.lock")" = "$successor" ] || fail "restart removed a healthy successor lock"
+  grep -F 'watcher: attached' "$dir/out" >/dev/null || fail "restart did not reconsider the replacement as a healthy successor"
+  [ ! -e "$state/.watcher-down" ] || fail "restart published downtime for the healthy replacement"
+  pass "coordination: restart preserves and attaches to a healthy replacement"
+}
+
+# Keep the high-contention legacy suite available while allowing this focused
+# group to run serially on CPU-constrained certification hosts.
+if [ "${1:-}" = --coordination ]; then
+  for coordination_case in ${2:-reused zombie bounded recorded replacement}; do
+    "test_coordination_$coordination_case"
+  done
+  exit 0
+fi
+
 test_singleton_start
 test_pid_identity_is_locale_invariant
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
@@ -1380,3 +1528,7 @@ test_watch_waits_for_holder_inside_settle_grace_until_annotated
 test_watch_stands_down_at_once_behind_recorded_peer
 test_cycle_exit_ledger_links_successor_and_stays_bounded
 test_stopped_watcher_is_live_but_stale_then_exit_is_classified
+
+for coordination_case in reused zombie bounded recorded replacement; do
+  "test_coordination_$coordination_case"
+done
