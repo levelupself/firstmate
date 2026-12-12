@@ -211,14 +211,15 @@ deadline_pid_alive() {
 }
 
 run_deadline_case() {
-  local mode=$1 action=$2 dir pid i rc watcher child survivor=0
+  local mode=$1 action=$2 dir pid i rc watcher child survivor=0 seconds=2
   dir=$(make_home "deadline-$mode-$action")
   make_deadline_fixture "$dir"
   if [ "$mode" = installed ]; then
     ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/timeout"
   fi
+  [ "$action" = deadline ] || seconds=30
   PATH="$dir/path" FM_TEST_DEADLINE_DIR="$dir" \
-    "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" &
+    "$dir/bin/fm-watch-checkpoint.sh" --seconds "$seconds" >"$dir/out" 2>"$dir/err" &
   pid=$!
   for ((i=0; i<100; i++)); do
     [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] && break
