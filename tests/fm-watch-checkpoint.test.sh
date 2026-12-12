@@ -178,8 +178,7 @@ make_deadline_fixture() {
   local dir=$1 tool path
   mkdir -p "$dir/bin" "$dir/path"
   cp "$CHECKPOINT" "$dir/bin/fm-watch-checkpoint.sh"
-  # The timeout helper is introduced by the fix; base runs only need the wrapper.
-  [ ! -f "$ROOT/bin/fm-timeout.sh" ] || cp "$ROOT/bin/fm-timeout.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$dir/bin/"
   for tool in bash dirname mktemp rm perl grep cat; do
     path=$(command -v "$tool")
     ln -s "$path" "$dir/path/$tool"
