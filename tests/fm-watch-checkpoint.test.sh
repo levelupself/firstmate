@@ -272,14 +272,25 @@ test_checkpoint_cancellation() {
 }
 
 test_checkpoint_signal_exit() {
-  local dir rc
-  dir=$(make_home deadline-signal)
-  make_deadline_fixture "$dir"
-  printf '#!/usr/bin/env perl\nkill "KILL", $$;\n' > "$dir/bin/fm-watch.sh"
-  rc=0
-  PATH="$dir/path" "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" || rc=$?
-  expect_code 137 "$rc" "fallback signal death status"
-  pass "checkpoint preserves watcher signal death"
+  local dir rc mode output
+  for mode in installed fallback; do
+    for output in quiet actionable; do
+      dir=$(make_home "deadline-signal-$mode-$output")
+      make_deadline_fixture "$dir"
+      if [ "$mode" = installed ]; then
+        ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/timeout"
+      fi
+      {
+        printf '#!/usr/bin/env perl\n'
+        [ "$output" = quiet ] || printf 'print "signal: before death\\n";\n'
+        printf 'kill "KILL", $$;\n'
+      } > "$dir/bin/fm-watch.sh"
+      rc=0
+      PATH="$dir/path" "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" || rc=$?
+      expect_code 137 "$rc" "$mode $output signal death status"
+    done
+  done
+  pass "checkpoint preserves watcher signal death even after partial actionable output"
 }
 
 test_custom_check_hard_deadlines() {

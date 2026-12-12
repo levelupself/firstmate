@@ -79,19 +79,21 @@ trap 'checkpoint_cancel HUP 129' HUP
 trap 'checkpoint_cancel INT 130' INT
 trap 'checkpoint_cancel TERM 143' TERM
 
-run_checkpoint() {
-  local runner
-  if command -v timeout >/dev/null 2>&1; then
-    runner=timeout
+TIMEOUT_RUNNER=
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_RUNNER=timeout
   elif command -v gtimeout >/dev/null 2>&1; then
-    runner=gtimeout
-  else
+  TIMEOUT_RUNNER=gtimeout
+fi
+
+run_checkpoint() {
+  if [ -z "$TIMEOUT_RUNNER" ]; then
     fm_exec_perl_timeout "$SECONDS_ARG" "$SCRIPT_DIR/fm-watch.sh"
   fi
   # Record the command result to distinguish its own signal death from GNU
   # timeout killing its entire group (137) after the deadline plus grace.
   # shellcheck disable=SC2016 # The child shell expands these variables.
-  exec "$runner" -k 1 "$SECONDS_ARG" bash -c '
+  exec "$TIMEOUT_RUNNER" -k 1 "$SECONDS_ARG" bash -c '
     status_file=$1
     shift
     "$@"
@@ -119,7 +121,7 @@ fi
 checkpoint_retire
 CHECKPOINT_PID=
 trap - HUP INT TERM
-if [ "$RC" -eq 137 ] && [ ! -s "$COMMAND_STATUS" ]; then
+if [ -n "$TIMEOUT_RUNNER" ] && [ "$RC" -eq 137 ] && [ ! -s "$COMMAND_STATUS" ]; then
   RC=124
 fi
 
