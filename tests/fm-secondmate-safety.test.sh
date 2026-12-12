@@ -9,6 +9,8 @@ set -u
 
 # shellcheck source=tests/secondmate-helpers.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/secondmate-helpers.sh"
+# shellcheck source=tests/pool-helpers.sh
+. "$ROOT/tests/pool-helpers.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-secondmate-safety)
 export FM_BACKEND=tmux
@@ -2964,6 +2966,168 @@ EOF
   pass "fm-backlog-handoff refuses Done items under whitespace section headings and unsafe homes"
 }
 
+# Retirement must observe the same unpublished-task exclusion as spawn.
+test_normal_teardown_refuses_unpublished_child() {
+  local case_home subhome fakebin log rec holder publish_lock rc i=0
+  rec=$(seed_empty_task_set_home normal-unpublished)
+  IFS='|' read -r case_home subhome <<< "$rec"
+  mkdir -p "$subhome/state"
+  # No child metadata exists yet: this is the allocation-to-publication gap.
+  publish_lock=$(task_set_lock_path "$subhome/state") || fail "missing task-set lock path"
+  (
+    . "$ROOT/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$publish_lock" || exit 1
+    sleep 30
+  ) >/dev/null 2>&1 &
+  holder=$!
+  while [ ! -e "$publish_lock" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  if [ ! -e "$publish_lock" ]; then
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    fail "could not stage unpublished child lock"
+  fi
+  fakebin=$(make_fake_tmux "$TMP_ROOT/normal-unpublished-fake")
+  log="$TMP_ROOT/normal-unpublished-fake/tmux.log"
+  rc=0
+  PATH="$fakebin:$PATH" FM_HOME="$case_home" FM_FAKE_TMUX_LOG="$log" \
+    FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/normal-unpublished-fake/pane.txt" \
+    "$ROOT/bin/fm-teardown.sh" domain >"$TMP_ROOT/normal-unpublished.out" 2>&1 || rc=$?
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$rc" -ne 0 ] || fail "normal retirement proceeded while a fresh child was unpublished"
+  [ -d "$subhome" ] || fail "normal retirement removed the publishing home"
+  [ -f "$case_home/state/domain.meta" ] || fail "normal retirement removed parent identity"
+  grep -F 'kill-window' "$log" >/dev/null && fail "normal retirement closed an endpoint despite contention"
+  grep -F 'task-set lock is held' "$TMP_ROOT/normal-unpublished.out" >/dev/null \
+    || fail "normal retirement did not report task publication contention"
+  pass "normal retirement refuses an unpublished fresh child before the empty check"
+}
+
+test_normal_teardown_does_not_visit_unvalidated_child_home() {
+  local case_home subhome outside fakebin log rec rc
+  rec=$(seed_empty_task_set_home normal-unvalidated-child)
+  IFS='|' read -r case_home subhome <<< "$rec"
+  outside="$TMP_ROOT/normal-unvalidated-outside"
+  mkdir -p "$subhome/state" "$outside"
+  fm_write_meta "$subhome/state/child.meta" 'kind=secondmate' "home=$outside" "worktree=$outside"
+  fakebin=$(make_fake_tmux "$TMP_ROOT/normal-unvalidated-fake")
+  log="$TMP_ROOT/normal-unvalidated-fake/tmux.log"
+  rc=0
+  PATH="$fakebin:$PATH" FM_HOME="$case_home" FM_FAKE_TMUX_LOG="$log" \
+    FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/normal-unvalidated-fake/pane.txt" \
+    "$ROOT/bin/fm-teardown.sh" domain >"$TMP_ROOT/normal-unvalidated.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "normal retirement accepted an existing child"
+  [ ! -e "$outside/state" ] || fail "normal retirement visited an unvalidated child home before refusing"
+  [ -f "$case_home/state/domain.meta" ] || fail "normal child refusal removed parent identity"
+  grep -F 'kill-window' "$log" >/dev/null && fail "normal child refusal closed an endpoint"
+  pass "normal retirement refuses existing children without visiting their unvalidated homes"
+}
+
+# The child project lives outside the retiring home, as it does with a shared
+# pool. A released child record cannot authorize destroying a subsequent lease.
+test_recursive_copy_ownership() {
+  local scenario case_home subhome rec childproj childwt fakebin log pool rc expect_records
+  for scenario in reheld released live-mismatch own return-failed ledger-reheld ledger-live branch-other binder-other; do
+    rec=$(seed_empty_task_set_home "recursive-$scenario")
+    IFS='|' read -r case_home subhome <<< "$rec"
+    mkdir -p "$subhome/state" "$subhome/data"
+    childproj="$TMP_ROOT/recursive-$scenario-project"
+    childwt="$TMP_ROOT/recursive-$scenario-copy"
+    fm_git_worktree "$childproj" "$childwt" "fm/child"
+    # The stateful pool resets returned copies to this fetched default ref.
+    git -C "$childproj" update-ref refs/remotes/origin/main HEAD
+    mkdir -p "$childwt/.claude"
+    printf 'owned hook\n' > "$childwt/.claude/settings.local.json"
+    printf 'new owner work\n' > "$childwt/sentinel"
+    cat > "$subhome/state/child.meta" <<EOF
+window=firstmate:fm-child
+worktree=$childwt
+project=$childproj
+harness=echo
+kind=ship
+mode=no-mistakes
+worktree_allocation=tracked
+allocation_project=$childproj
+EOF
+    fakebin=$(make_fake_tmux "$TMP_ROOT/recursive-$scenario-fake")
+    log="$TMP_ROOT/recursive-$scenario-fake/tmux.log"
+    pool="$TMP_ROOT/recursive-$scenario-pool"
+    mkdir -p "$pool"
+    : > "$pool/treehouse.log"
+    fm_fake_pool_write_treehouse "$fakebin"
+    expect_records=0
+    case "$scenario" in
+      reheld|released|live-mismatch|own|return-failed)
+        printf 'pool_lease_id=lease-child\n' >> "$subhome/state/child.meta"
+        fm_fake_pool_inventory "$(fm_fake_pool_entry 1 "$childwt" leased '[]' lease-child child)" > "$pool/status.json"
+        case "$scenario" in
+          reheld|live-mismatch)
+            fm_fake_pool_inventory "$(fm_fake_pool_entry 1 "$childwt" leased '[]' lease-outsider outsider)" > "$pool/status.json"
+            git -C "$childwt" checkout -qb fm/outsider
+            ;;
+          released)
+            fm_fake_pool_inventory "$(fm_fake_pool_entry 1 "$childwt" available '[]')" > "$pool/status.json"
+            ;;
+        esac
+        case "$scenario" in reheld|released)
+          printf 'teardown_at=2026-12-11T00:00:00Z\n' >> "$subhome/state/child.meta"
+          expect_records=1
+          ;;
+        esac
+        ;;
+      ledger-reheld|ledger-live)
+        FM_HOME="$subhome" "$ROOT/bin/fm-worktree-allocation.sh" acquire outsider "$childproj" "$childwt" 2026-12-11T00:00:00Z fresh \
+          || fail "could not stage child-home allocation ledger"
+        if [ "$scenario" = ledger-reheld ]; then
+          printf 'teardown_at=2026-12-11T00:00:00Z\n' >> "$subhome/state/child.meta"
+          expect_records=1
+        fi
+        ;;
+      branch-other) git -C "$childwt" checkout -qb fm/outsider ;;
+      binder-other)
+        fm_write_meta "$subhome/state/outsider.meta" \
+          'window=firstmate:fm-outsider' "worktree=$childwt" "project=$childproj" \
+          'harness=echo' 'kind=ship'
+        ;;
+    esac
+    rc=0
+    PATH="$fakebin:$PATH" FM_HOME="$case_home" FM_FAKE_DIR="$pool" FM_FAKE_TMUX_LOG="$log" \
+      FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/recursive-$scenario-fake/pane.txt" \
+      FM_FAKE_RETURN_FAIL="$([ "$scenario" != return-failed ] || echo 1)" \
+      "$ROOT/bin/fm-teardown.sh" domain --force >"$pool/output" 2>&1 || rc=$?
+    case "$scenario" in
+      own)
+        [ "$rc" -eq 0 ] || fail "owned recursive return failed: $(cat "$pool/output")"
+        grep -F "return --force --if-lease-id lease-child $childwt" "$pool/treehouse.log" >/dev/null \
+          || fail "recursive return omitted the exact child lease"
+        [ "$(fm_fake_pool_field "$pool/status.json" "$childwt" lease_id)" = '' ] || fail "owned lease was not released"
+        ;;
+      *)
+        [ "$(cat "$childwt/sentinel" 2>/dev/null)" = 'new owner work' ] \
+          || fail "$scenario: recursive retirement destroyed another owner's sentinel"
+        [ -f "$childwt/.claude/settings.local.json" ] \
+          || { [ "$scenario" = return-failed ] || fail "$scenario: recursive retirement removed another owner's hook"; }
+        if [ "$expect_records" -eq 1 ]; then
+          [ "$rc" -eq 0 ] || fail "$scenario: records-only retirement failed: $(cat "$pool/output")"
+          [ ! -e "$subhome" ] || fail "$scenario: released child records were not retired"
+          grep -F 'copy already returned' "$pool/output" >/dev/null || fail "$scenario: missing records-only notice"
+        else
+          [ "$rc" -ne 0 ] || fail "$scenario: recursive retirement should refuse"
+          [ -f "$subhome/state/child.meta" ] || fail "$scenario: child identity lost on refusal"
+          [ -f "$case_home/state/domain.meta" ] || fail "$scenario: parent identity lost on refusal"
+        fi
+        if [ "$scenario" != return-failed ]; then
+          grep -F 'return ' "$pool/treehouse.log" >/dev/null 2>&1 && fail "$scenario: recursive cleanup attempted to return an unowned copy"
+        fi
+        ;;
+    esac
+  done
+  pass "recursive retirement honors child leases, allocation holders, branch bindings and return refusal"
+}
+
+test_normal_teardown_refuses_unpublished_child
+test_normal_teardown_does_not_visit_unvalidated_child_home
+test_recursive_copy_ownership
 test_fm_home_parameterization
 test_lock_status_is_per_home
 test_seed_allows_overlapping_clones_and_drops_owner

@@ -2669,14 +2669,17 @@ test_herdr_flat_teardown_preflight_refuses_before_changes() {
 }
 
 configure_secondmate_with_herdr_child() {  # <case-dir>
-  local case_dir=$1 home="$1/secondmate-home"
+  local case_dir=$1 home="$1/secondmate-home" child_wt="$1/child-herdr-wt"
   mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  # Child preflight must reach the endpoint guard with a genuinely owned copy.
+  git -C "$case_dir/project" worktree add -q -b fm/child-herdr "$child_wt" main \
+    || fail "could not create the Herdr child's owned copy"
   printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
   printf '%s\n' "home=$home" >> "$case_dir/state/task-x1.meta"
   fm_write_meta "$home/state/child-herdr.meta" \
     "window=childsession:wC:p1" \
     "endpoint_task_id=child-herdr" \
-    "worktree=$case_dir/wt" \
+    "worktree=$child_wt" \
     "project=$case_dir/project" \
     "kind=ship" \
     "mode=local-only" \
@@ -2755,15 +2758,18 @@ SH
 # cleanup that already holds one session's presentation lock must bound every
 # further lock by the short held budget rather than the full queue budget.
 test_forced_secondmate_teardown_bounds_locks_taken_while_holding_one() {
-  local case_dir home log closed thlog other_lock ready release holder_pid rc started elapsed
+  local case_dir home log closed thlog other_lock ready release holder_pid rc started elapsed child_other_wt
   case_dir=$(make_case herdr-child-held-bound)
   write_meta "$case_dir" local-only secondmate
   configure_secondmate_with_herdr_child "$case_dir"
   home="$case_dir/secondmate-home"
+  child_other_wt="$case_dir/child-other-wt"
+  git -C "$case_dir/project" worktree add -q -b fm/child-other "$child_other_wt" main \
+    || fail "could not create the second Herdr child's owned copy"
   fm_write_meta "$home/state/child-other.meta" \
     "window=othersession:wD:pD" \
     "endpoint_task_id=child-other" \
-    "worktree=$case_dir/wt" \
+    "worktree=$child_other_wt" \
     "project=$case_dir/project" \
     "kind=ship" \
     "mode=local-only" \
@@ -2945,9 +2951,11 @@ test_forced_secondmate_herdr_child_retains_records_when_close_unconfirmed() {
 }
 
 configure_nested_secondmate_with_herdr_grandchild() {  # <case-dir>
-  local case_dir=$1 home="$1/secondmate-home" nested_home="$1/secondmate-home/nested-home"
+  local case_dir=$1 home="$1/secondmate-home" nested_home="$1/secondmate-home/nested-home" grandchild_wt="$1/grandchild-herdr-wt"
   mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
   mkdir -p "$nested_home/state" "$nested_home/data" "$nested_home/config" "$nested_home/projects"
+  git -C "$case_dir/project" worktree add -q -b fm/grandchild-herdr "$grandchild_wt" main \
+    || fail "could not create the Herdr grandchild's owned copy"
   printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
   printf '%s\n' nested-sm > "$nested_home/.fm-secondmate-home"
   printf '%s\n' "home=$home" >> "$case_dir/state/task-x1.meta"
@@ -2962,7 +2970,7 @@ configure_nested_secondmate_with_herdr_grandchild() {  # <case-dir>
   fm_write_meta "$nested_home/state/grandchild-herdr.meta" \
     "window=grandchildsession:wG:p1" \
     "endpoint_task_id=grandchild-herdr" \
-    "worktree=$case_dir/wt" \
+    "worktree=$grandchild_wt" \
     "project=$case_dir/project" \
     "kind=ship" \
     "mode=local-only" \
