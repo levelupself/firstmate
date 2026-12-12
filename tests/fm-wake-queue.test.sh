@@ -598,7 +598,7 @@ SH
 
 test_sequence_ambiguity_refuses_reset() {
   local mode dir state failed=0
-  for mode in truncated invalid exhausted oversized; do
+  for mode in truncated invalid exhausted oversized empty-legacy; do
     (
       dir=$(make_case "sequence-ambiguous-$mode")
       state="$dir/state"
@@ -609,6 +609,10 @@ test_sequence_ambiguity_refuses_reset() {
         oversized)
           printf '9007199254740992\n' > "$state/.wake-queue.seq"
           printf '1\n' > "$state/.wake-queue.high-water"
+          ;;
+        empty-legacy)
+          : > "$state/.wake-queue"
+          printf 'acked:handling:legacy-7\n' > "$state/.watcher-down"
           ;;
       esac
       if append_wake "$state" check new 'check: unsafe reset' > "$dir/append.out" 2> "$dir/append.err"; then
