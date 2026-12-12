@@ -65,3 +65,27 @@ Pi 0.87.1 is installed on this host but has no authenticated provider (`pi -p` e
 OpenCode is not installed on this host.
 For both, `tests/fm-signal-pretool-check.test.sh` loads the generated per-task artifact in a Node host and drives its pre-tool handler directly.
 Refresh this page with a live run when either harness is available.
+
+## Ordered child-PID binding decisions
+
+Date: 2026-12-11.
+Node: v22.23.1 on Linux.
+The serial runner (`bin/fm-test-run.sh`) invoked the following commands with EOF stdin and captured output, one worker at nice 19 and thread/build limits of two.
+Selected output is shown.
+
+```console
+$ bash tests/fm-signal-pretool-check.test.sh
+ok - child PID records are scoped, ordered, and invalidated by writes; nested signals stay inspected
+$ bash tests/fm-arm-pretool-check.test.sh
+$ bash tests/fm-cd-pretool-check.test.sh
+ok - cd-guard acceptance matrix: 63 cases x 5 harness entry forms, block/allow all correct
+FM_TEST_SUMMARY ran=3 failed=0 skipped_gate=0 duration_ms=84202
+```
+
+All three guard scripts exited zero; the signal suite reported 23 passing test groups, including the generated Claude, OpenCode, and Pi transport checks.
+The child-PID group checks 41 denials and 15 allowed forms through the real command checker.
+Submitted signal examples are policy inputs only and are never executed.
+The cases cover scope, preceding assignments, arithmetic and array writes, quoted assignment words, deferred writers, and signal discovery inside arithmetic substitutions.
+Allowed controls include straight-line and shell-local bind/use, synchronous brace groups, inherited subshell bindings, a fresh binding after arithmetic invalidation, nested child-shell bindings, harmless probes, and literal heredoc data.
+The arm and cd suites verify compatibility after the shared lexer began retaining raw word spelling for assignment proof.
+These decisions do not depend on terminal or vendor output and do not refresh the separate live-harness evidence above.
