@@ -1537,7 +1537,7 @@ test_coordination_serialized() {
 }
 
 test_coordination_replacement() {
-  local dir state home fakebin owner successor unrelated arm i identity
+  local dir state home fakebin owner successor unrelated arm i identity original_pid successor_alive=0
   dir=$(make_case coordination-replacement)
   state="$dir/state"
   home="$dir/home"
@@ -1549,7 +1549,9 @@ test_coordination_replacement() {
   sleep 300 &
   unrelated=$!
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$unrelated")
-  printf '%s\n' "$$" > "$owner/pid"
+  original_pid=$$
+  [ "${1:-}" != same-pid ] || original_pid=$unrelated
+  printf '%s\n' "$original_pid" > "$owner/pid"
   printf 'old-incarnation\n' > "$owner/pid-identity"
   printf '%s\n' "$unrelated" > "$successor/pid"
   printf '%s\n' "$identity" > "$successor/pid-identity"
@@ -1588,15 +1590,21 @@ SH
     sleep 0.1
     i=$((i + 1))
   done
+  is_live_non_zombie "$unrelated" && successor_alive=1
   kill "$arm" 2>/dev/null || true
   wait "$arm" 2>/dev/null || true
   kill "$unrelated" 2>/dev/null || true
   wait "$unrelated" 2>/dev/null || true
   [ -e "$state/replaced" ] || fail "restart replacement interleaving did not execute"
+  [ "$successor_alive" -eq 1 ] || fail "restart signaled a healthy replacement with the originally observed PID"
   [ "$(readlink "$state/.watch.lock")" = "$successor" ] || fail "restart removed a healthy successor lock"
   grep -F 'watcher: attached' "$dir/out" >/dev/null || fail "restart did not reconsider the replacement as a healthy successor"
   [ ! -e "$state/.watcher-down" ] || fail "restart published downtime for the healthy replacement"
   pass "coordination: restart preserves and attaches to a healthy replacement"
+}
+
+test_coordination_replacement_same_pid() {
+  test_coordination_replacement same-pid
 }
 
 # Keep the high-contention legacy suite available while allowing this focused
@@ -1605,7 +1613,7 @@ if [ "${1:-}" = --case ]; then
   case "${2:-}" in test_*) "$2"; exit $? ;; *) exit 2 ;; esac
 fi
 if [ "${1:-}" = --coordination ]; then
-  for coordination_case in ${2:-reused zombie bounded callers live presentation recorded serialized replacement}; do
+  for coordination_case in ${2:-reused zombie bounded callers live presentation recorded serialized replacement replacement_same_pid}; do
     "test_coordination_$coordination_case"
   done
   exit 0
@@ -1646,6 +1654,6 @@ test_watch_stands_down_at_once_behind_recorded_peer
 test_cycle_exit_ledger_links_successor_and_stays_bounded
 test_stopped_watcher_is_live_but_stale_then_exit_is_classified
 
-for coordination_case in reused zombie bounded callers live presentation recorded serialized replacement; do
+for coordination_case in reused zombie bounded callers live presentation recorded serialized replacement replacement_same_pid; do
   "test_coordination_$coordination_case"
 done
