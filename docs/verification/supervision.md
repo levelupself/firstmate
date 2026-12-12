@@ -530,6 +530,19 @@ Observed output:
 fm-claude-stop-autoarm: ok
 ```
 
+### Interactive-dialog guard, 2026-12-12
+
+Claude Code 2.1.291 on Linux 6.18.33.2-microsoft-standard-WSL2, interactive TUI session in a throwaway primary-shaped project: a git checkout with `AGENTS.md`, `bin/`, and `state/demo.meta`, carrying copies of `bin/fm-interactive-pretool-check.sh` and the three libraries it sources.
+Its `.claude/settings.json` registered a `.*` PreToolUse logger appending `{tool_name, hook_event_name}` to a log, plus the tracked interactive-dialog entry copied verbatim from this repo's `.claude/settings.json`.
+Print mode does not offer `AskUserQuestion` at all, so the check needs the interactive TUI.
+
+- Asked to call `AskUserQuestion` with work in flight: the logger recorded `{"tool_name":"AskUserQuestion","hook_event_name":"PreToolUse"}`, no dialog opened, the tool result was an error carrying the `[interactive-turn-hold]` message, the model repeated that message, and the turn ended.
+- Control, with `state/demo.meta` moved away: the same request opened the `AskUserQuestion` selection dialog (`Enter to select · ↑/↓ to navigate · Esc to cancel`).
+- `EnterPlanMode` with work in flight: logged as `EnterPlanMode`, refused the same way, and the turn ended.
+- `ExitPlanMode` with work in flight, after cycling the session into plan mode: logged as `ExitPlanMode`, refused the same way with no approval dialog, and the turn ended.
+
+`tests/fm-interactive-pretool-check.test.sh` pins the tracked registration and scope hermetically by running every matching tracked PreToolUse command as Claude would.
+
 ## Watcher continuity
 
 The cross-harness evidence combines the 2026-07-17 live pass with Claude's replacement Stop-owned path revalidated on 2026-07-24, all against isolated project and home state.
