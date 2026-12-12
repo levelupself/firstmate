@@ -273,7 +273,7 @@ fm_send_resolve_target() {  # <raw-target>
       else
         assumed=tmux
       fi
-      if ! fm_backend_target_exists "$assumed" "$raw"; then
+      if [ "$assumed" != tmux ] && ! fm_backend_target_exists "$assumed" "$raw"; then
         echo "error: explicit target '$raw' is not a live $assumed endpoint (tried meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=$assumed). Use fm-<id> for a recorded task/lane, or pass a target whose backend endpoint can be verified." >&2
         return 1
       fi
@@ -330,6 +330,16 @@ done
 
 if [ "$TARGET_BACKEND" != remote ]; then
   fm_backend_validate "$TARGET_BACKEND" || exit 1
+fi
+
+# Pin before any request bookkeeping or delivery. Keep this identity through
+# interrupt clearing, literal text, Enter retries and all confirmation reads.
+if [ "$TARGET_BACKEND" = tmux ]; then
+  fm_backend_source tmux || exit 1
+  if ! T=$(fm_tmux_resolve_pane "$T"); then
+    echo "error: target '$RESOLVED_TARGET' is not a live tmux endpoint (tried $RESOLUTION_TRIED; backend=tmux; exact pane resolution failed)" >&2
+    exit 1
+  fi
 fi
 
 # Classify a from-firstmate -> secondmate request. Only a task selector resolved

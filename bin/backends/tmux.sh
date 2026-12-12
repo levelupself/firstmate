@@ -43,12 +43,11 @@ fm_backend_tmux_capture() {  # <target> <lines>
   tmux capture-pane -p -t "$1" -S -"$2"
 }
 
-# fm_backend_tmux_send_key: one named key. Mirrors fm-send.sh's --key path:
-# `tmux display-message -p -t "$T" '#{pane_id}' >/dev/null`, then
-# `tmux send-keys -t "$T" "$2"`.
+# fm_backend_tmux_send_key: resolve one exact destination before sending a key.
 fm_backend_tmux_send_key() {  # <target> <key>
-  tmux display-message -p -t "$1" '#{pane_id}' >/dev/null
-  tmux send-keys -t "$1" "$2"
+  local pane
+  pane=$(fm_tmux_resolve_pane "$1") || return 1
+  tmux send-keys -t "$pane" "$2"
 }
 
 # fm_backend_tmux_send_text_submit: type <text> into <target> once, then
@@ -56,7 +55,10 @@ fm_backend_tmux_send_key() {  # <target> <key>
 # clears. Re-exports fm_tmux_submit_core (bin/fm-tmux-lib.sh) verbatim; see
 # that file for the composer-verification contract and echoed verdicts.
 fm_backend_tmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
-  fm_tmux_submit_core "$@"
+  local pane
+  pane=$(fm_tmux_resolve_pane "$1") || return 1
+  shift
+  fm_tmux_submit_core "$pane" "$@"
 }
 
 # fm_backend_tmux_container_ensure: reuse the current tmux session when
