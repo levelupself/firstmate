@@ -124,6 +124,8 @@ init_changed_fixture_repo() {
     fm-ask-user-authority.test.sh \
     fm-cd-pretool-check.test.sh \
     fm-daemon.test.sh \
+    fm-watch-checkpoint.test.sh \
+    fm-pr-check-security.test.sh \
     fm-backend-herdr-smoke.test.sh \
     fm-secondmate-safety.test.sh \
     fm-session-start.test.sh \
@@ -207,6 +209,15 @@ test_changed_dependency_selection_and_unmapped_failure() {
   assert_contains "$listed" "tests/fm-fleet-snapshot-view.test.sh" "run attribution selects the rendered fleet coverage"
   git -C "$repo" add bin/fm-nm-run-lib.sh
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm nm-run-lib-change
+
+  # The checkpoint and production check capture share the owned Perl runner.
+  # A helper-only edit must still select both callers' behavioral suites.
+  printf '\n' >>"$repo/bin/fm-timeout-lib.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-watch-checkpoint.test.sh" "timeout helper selects checkpoint coverage"
+  assert_contains "$listed" "tests/fm-pr-check-security.test.sh" "timeout helper selects custom check coverage"
+  git -C "$repo" add bin/fm-timeout-lib.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm timeout-helper-change
 
   printf '\n' >>"$repo/.agents/skills/example/SKILL.md"
   printf '\n' >>"$repo/.claude/settings.json"
