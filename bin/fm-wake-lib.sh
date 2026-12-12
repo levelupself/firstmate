@@ -977,8 +977,97 @@ fm_wake_clean_field() {
   LC_ALL=C tr '\t\r\n' '   '
 }
 
+# Sequence allocation/checkpoint owner. Call only while holding the queue lock.
+# .wake-queue.seq and .wake-queue.high-water retain the largest reservation even
+# after acknowledgement empties the queue. Reconcile both with committed rows;
+# publish the high-water first, then the counter, before committing any new row.
+# A partial publication can leave a gap but cannot reuse a visible sequence.
+# Repair a damaged copy from surviving evidence; refuse if an established space
+# has no readable boundary, including an existing empty queue with no counters.
+# Removing ALL queue/counter evidence cannot be distinguished from a fresh home,
+# so these records are not disposable caches.
+# Stay within AWK's exact integer range because drain compares numeric cutoffs.
+# Atomic rename prevents torn readers; it is not a power-loss fsync guarantee.
+FM_WAKE_SEQUENCE=
+fm_wake_sequence_checkpoint_locked() { # [reserve]
+  local mode=${1:-checkpoint} path value maximum=0 known=false established=false tmp read_status
+  local counter="$STATE/.wake-queue.seq" high_water="$STATE/.wake-queue.high-water"
+  FM_WAKE_SEQUENCE=
+  for path in "$counter" "$high_water"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      established=true
+      if [ ! -f "$path" ] || [ -L "$path" ]; then
+        echo "wake queue: sequence evidence is not a regular file: $path" >&2
+        return 1
+      fi
+      value=$(awk '
+        NR != 1 || $0 !~ /^[0-9]+$/ { bad=1 }
+        $0 ~ /^[0-9]+$/ && $0 + 0 > 9007199254740991 { overflow=1 }
+        END {
+          if (overflow) exit 2
+          if (NR != 1 || bad) exit 1
+          printf "%.0f\n", $0 + 0
+        }
+      ' "$path") || {
+        read_status=$?
+        if [ "$read_status" -eq 2 ]; then
+          echo "wake queue: sequence evidence exceeds the supported exact range: $path" >&2
+          return 1
+        fi
+        value=''
+      }
+      if [ -n "$value" ]; then
+        known=true
+        [ "$value" -le "$maximum" ] || maximum=$value
+      fi
+    fi
+  done
+  if [ -e "$FM_WAKE_QUEUE" ] || [ -L "$FM_WAKE_QUEUE" ]; then
+    [ -f "$FM_WAKE_QUEUE" ] && [ ! -L "$FM_WAKE_QUEUE" ] || return 1
+    established=true
+    value=$(awk -F '\t' '
+      NF >= 5 {
+        if ($2 !~ /^[0-9]+$/ || $2 + 0 > 9007199254740991) bad=1
+        else { found=1; if ($2 + 0 > maximum) maximum=$2 + 0 }
+      }
+      END {
+        if (bad) exit 1
+        if (found) printf "%.0f\n", maximum
+      }
+    ' "$FM_WAKE_QUEUE") || {
+      echo "wake queue: queued sequence boundary is unreadable or out of range" >&2
+      return 1
+    }
+    if [ -n "$value" ]; then
+      known=true
+      [ "$value" -le "$maximum" ] || maximum=$value
+    fi
+  fi
+  if [ "$known" = false ] && [ "$established" = true ]; then
+    echo "wake queue: cannot recover established sequence boundary; preserve queue and counter evidence" >&2
+    return 1
+  fi
+  if [ "$mode" = reserve ]; then
+    if [ "$maximum" -ge 9007199254740991 ]; then
+      echo "wake queue: sequence space exhausted" >&2
+      return 1
+    fi
+    maximum=$((maximum + 1))
+  fi
+  for path in "$high_water" "$counter"; do
+    tmp=$(mktemp "${path}.tmp.XXXXXX") || return 1
+    if ! printf '%s\n' "$maximum" > "$tmp" \
+      || ! chmod 0600 "$tmp" \
+      || ! _fm_atomic_replace "$tmp" "$path"; then
+      rm -f -- "$tmp"
+      return 1
+    fi
+  done
+  FM_WAKE_SEQUENCE=$maximum
+}
+
 fm_wake_append() {
-  local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
+  local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq status
   local recovery_marker
   case "$kind" in
     signal|stale|check|heartbeat|context) ;;
@@ -988,19 +1077,14 @@ fm_wake_append() {
   clean_key=$(printf '%s' "$key" | fm_wake_clean_field)
   clean_payload=$(printf '%s' "$payload" | fm_wake_clean_field)
   epoch=$(date +%s)
-  seq_file="$STATE/.wake-queue.seq"
   recovery_marker="$STATE/.watcher-down"
   status=0
 
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
-  _fm_recovery_marker_publish "$recovery_marker" downtime || status=$?
+  fm_wake_sequence_checkpoint_locked reserve || status=$?
+  seq=$FM_WAKE_SEQUENCE
   if [ "$status" -eq 0 ]; then
-    seq=$(cat "$seq_file" 2>/dev/null || echo 0)
-    case "$seq" in
-      ''|*[!0-9]*) seq=0 ;;
-    esac
-    seq=$((seq + 1))
-    printf '%s\n' "$seq" > "$seq_file" || status=$?
+    _fm_recovery_marker_publish "$recovery_marker" downtime || status=$?
   fi
   if [ "$status" -eq 0 ]; then
     printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$clean_key" "$clean_payload" >> "$FM_WAKE_QUEUE" || status=$?
