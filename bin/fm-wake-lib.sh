@@ -1243,8 +1243,8 @@ fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
   fm_wake_unread_events "$1" "$2" 0
 }
 
-# Print supplemental drain-time context only after the caller has committed the
-# raw queue consumption and released the append lock.
+# Print supplemental drain-time context after raw queue presentation and release
+# of the append lock; acknowledgement remains a separate post-handling action.
 fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
   local rows=$1 snapshot=${2:-} manifest status_key mode path prefix line task endpoint
   local snapshot_task snapshot_endpoint _snapshot_ident offset last_event event_line
@@ -1290,7 +1290,6 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
     if [ "$mode" = historical ] && fm_wake_signal_seen_current "$STATE" "$path"; then
       continue
     fi
-    offset=$(fm_wake_status_cursor_offset "$path") || return 1
     endpoint=
     if [ -n "$snapshot" ]; then
       task=${status_key%.status}
@@ -1301,6 +1300,11 @@ $snapshot
 EOF
       [ -n "$endpoint" ] || continue
     fi
+    # Missing/unsafe files cannot supply annotations, including queue keys
+    # excluded from the captured snapshot. The mandatory presentation checks
+    # captured file identities separately and requires retry if one disappears.
+    [ -f "$path" ] && [ -r "$path" ] && [ ! -L "$path" ] || continue
+    offset=$(fm_wake_status_cursor_offset "$path") || return 1
     if [ -n "$endpoint" ] && [ "$offset" -ge "$endpoint" ]; then continue; fi
     if ! fm_wake_unread_events "$path" 0 "$offset" "$endpoint"; then
       # Annotation enrichment is supplemental to the already-printed durable

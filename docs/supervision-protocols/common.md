@@ -4,6 +4,7 @@ At the start of every wake-handling turn, drain the durable wake queue before pe
 Session start is the only exception because its one-shot digest already presented the queue while locked or deliberately left it untouched in lock-refused read-only mode.
 Treat every `OPEN DECISIONS` entry as actionable reconciliation input even when no wake record was queued.
 Treat every `UNREAD STATUS` entry as newly surfaced status that must be read this turn; those lines are not re-printed after this presentation.
+On `WAKE_PRESENTATION_RETRY_REQUIRED`, repair the presentation failure and re-run `bin/fm-wake-drain.sh` successfully before acknowledging wakes or resuming supervision; the drain script's header owns this result contract.
 After handling every emitted wake and reconciling those two sections, run the exact generation-bound `--ack-through` command printed as `WAKE_ACK_REQUIRED`.
 Interruption before that acknowledgement leaves the work durable for idempotent re-handling.
 

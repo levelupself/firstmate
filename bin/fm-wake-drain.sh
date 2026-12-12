@@ -5,6 +5,9 @@
 #
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
+# A failed status presentation exits 1 with WAKE_PRESENTATION_RETRY_REQUIRED
+# and no WAKE_ACK_REQUIRED command. Repair the reported read/presentation
+# failure and re-run this drain before acknowledging or resuming supervision.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -181,29 +184,44 @@ EOF
 }
 
 print_status_sections() {
-  local snapshot=${1:-} fully_presented=${2:-} acknowledged
+  local snapshot=${1:-} fully_presented=${2:-} acknowledged rc=0
   if [ -z "$snapshot" ]; then snapshot=$(status_presentation_snapshot "$STATE") || return 1; fi
   [ -n "$snapshot" ] || return 0
-  acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented") || return 1
-  print_unread_status_section "$snapshot" || return 1
-  print_open_decisions_section "$snapshot" || return 1
+  # A failed unread span must not hide independent open decisions. Only commit
+  # the presentation cursor when every mandatory section was presented.
+  acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented") || rc=1
+  print_unread_status_section "$snapshot" || rc=1
+  print_open_decisions_section "$snapshot" || rc=1
+  [ "$rc" -eq 0 ] || return 1
   status_commit_presentation_snapshot "$STATE" "$acknowledged"
 }
 
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
   fm_lock_acquire_wait "$lock" || return 1
-  snapshot=$(status_presentation_snapshot "$STATE") || rc=1
-  if [ "$rc" -eq 0 ] && [ -n "$rows" ]; then
-    fm_wake_print_annotations "$rows" "$snapshot" || rc=1
-    if [ "$rc" -eq 0 ]; then
-      annotation_manifest=$(fm_wake_annotation_manifest "$rows") || rc=1
-      fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
+  if snapshot=$(status_presentation_snapshot "$STATE"); then
+    if [ -n "$rows" ]; then
+      fm_wake_print_annotations "$rows" "$snapshot" || rc=1
+      if [ "$rc" -eq 0 ]; then
+        annotation_manifest=$(fm_wake_annotation_manifest "$rows") || rc=1
+        fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
+      fi
     fi
+    # Annotation failure must not suppress the fleet-wide mandatory sections.
+    if [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  else
+    rc=1
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
   fm_lock_release "$lock"
   return "$rc"
+}
+
+require_status_presentation() {
+  if ! (print_status_presentation "${1:-}"); then
+    printf 'WAKE_PRESENTATION_RETRY_REQUIRED: status/decision presentation failed; repair the failure and re-run bin/fm-wake-drain.sh before acknowledging wakes or resuming supervision.\n' >&2
+    assert_watcher_liveness
+    exit 1
+  fi
 }
 
 # shellcheck disable=SC2317,SC2329 # Invoked by trap handlers below.
@@ -289,7 +307,7 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   esac
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
-  (print_status_presentation) || true
+  require_status_presentation
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
   fi
@@ -338,9 +356,9 @@ case "$RECOVERY_MARKER_TOKEN" in
 esac
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
+require_status_presentation "$RAW_ROWS"
 printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
   "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2
 
-(print_status_presentation "$RAW_ROWS") || true
 assert_watcher_liveness
 exit 0
