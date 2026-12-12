@@ -2734,6 +2734,12 @@ test_unavailable_capture_has_bounded_uncertainty() {
   capture_failure_watch "$dir" "$window"
   wait_numeric_file "$since" 150 || { reap "$CF_PID"; fail "failed capture was skipped instead of starting bounded reconciliation"; }
   [ ! -s "$dir/watch.out" ] || { reap "$CF_PID"; fail "temporary capture failure immediately claimed endpoint loss"; }
+  printf 'readable\n' > "$dir/mode"
+  wait_count_at_least "$state/.count-$key" 2 150 || { reap "$CF_PID"; fail "temporary capture failure did not recover"; }
+  [ ! -e "$since" ] || { reap "$CF_PID"; fail "successful capture retained the old uncertainty timer"; }
+  printf 'unavailable\n' > "$dir/mode"
+  wait_numeric_file "$since" 150 || { reap "$CF_PID"; fail "a new capture failure did not start a new uncertainty timer"; }
+  [ ! -s "$dir/watch.out" ] || { reap "$CF_PID"; fail "a new temporary failure reused an expired uncertainty timer"; }
   printf '%s\n' "$(( $(date +%s) - 300 ))" > "$since"
   wait_for_exit "$CF_PID" 150 || fail "unavailable capture never reached bounded review"
   grep -F 'capture unavailable' "$dir/watch.out" >/dev/null || fail "uncertain capture was not distinguished from disappearance"
@@ -2744,6 +2750,37 @@ test_unavailable_capture_has_bounded_uncertainty() {
   wait_live "$CF_PID" 30 || fail "unchanged unavailable capture woke again"
   reap "$CF_PID"
   pass "capture and inventory failures receive bounded, deduplicated review without claiming confirmed loss"
+}
+
+test_capture_failure_preserves_pause_and_secondmate_ownership() {
+  local dir state window id
+  for id in secondmate-capture paused-capture afk-capture; do
+    capture_failure_case "$id"
+    dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
+    printf 'missing\n' > "$dir/mode"
+    case "$id" in
+      secondmate-capture)
+        printf 'window=%s\nkind=secondmate\nharness=claude\n' "$window" > "$state/$id.meta"
+        claude_busy_status "$state" "$id" 'paused: waiting for routed work' 4000 ;;
+      paused-capture) claude_busy_status "$state" "$id" 'paused: waiting for upstream' 600 ;;
+      afk-capture) : > "$state/.afk" ;;
+    esac
+    capture_failure_watch "$dir" "$window"
+    case "$id" in
+      secondmate-capture)
+        wait_live "$CF_PID" 30 || fail "a secondmate capture failure bypassed its supervision owner"
+        reap "$CF_PID" ;;
+      paused-capture)
+        wait_live "$CF_PID" 30 || fail "an ordinary declared wait lost its long review cadence on failed capture"
+        claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
+        wait_for_exit "$CF_PID" 150 || fail "a declared wait with failed capture never received its due review"
+        grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review" ;;
+      afk-capture)
+        wait_for_exit "$CF_PID" 150 || fail "missing endpoint was not handed to the away supervisor"
+        grep -Fx "stale: $window" "$dir/watch.out" >/dev/null || fail "away supervision lost the plain endpoint identity" ;;
+    esac
+  done
+  pass "capture failures preserve secondmate ownership, declared-wait cadence, and away supervision"
 }
 
 test_busy_progress_park_review() {  # stable|ticking
@@ -2782,6 +2819,7 @@ test_busy_progress_park_review() {  # stable|ticking
 u09_failed=0
 (test_missing_scout_capture_reconciles_once) || u09_failed=1
 (test_unavailable_capture_has_bounded_uncertainty) || u09_failed=1
+(test_capture_failure_preserves_pause_and_secondmate_ownership) || u09_failed=1
 (test_busy_progress_park_review stable) || u09_failed=1
 (test_busy_progress_park_review ticking) || u09_failed=1
 [ "$u09_failed" -eq 0 ] || exit 1
