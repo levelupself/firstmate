@@ -1379,6 +1379,9 @@ test_coordination_zombie() {
   FM_PROC_ROOT_OVERRIDE="$dir/proc" FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     fm_pid_alive "$2" && exit 11
+    # Keep the fake process table self-contained on hosts whose ps fallback
+    # lacks lstart/command (MSYS); this case isolates zombie classification.
+    fm_pid_identity() { printf "fixture-incarnation-%s\n" "$1"; }
     mkdir "$STATE/.wake-queue.lock"
     printf "%s\n" "$2" > "$STATE/.wake-queue.lock/pid"
     fm_lock_try_acquire "$STATE/.wake-queue.lock" || exit 12
