@@ -65,8 +65,12 @@ checkpoint_retire() {
   # timeout can return as soon as its direct shell dies on TERM, leaving a
   # resistant descendant behind before its own kill-after timer ever fires.
   if kill -0 -- "-$CHECKPOINT_PID" 2>/dev/null; then
-    kill -TERM -- "-$CHECKPOINT_PID" 2>/dev/null || true
-    perl -e 'select undef, undef, undef, 0.2'
+    # Deadline/cancellation already sent a terminating signal. Sending another
+    # TERM can interrupt the watcher's EXIT cleanup before it releases its lock.
+    if [ -z "$CANCEL_RC" ] && [ "${RC:-0}" -ne 124 ] && [ "${RC:-0}" -ne 137 ]; then
+      kill -TERM -- "-$CHECKPOINT_PID" 2>/dev/null || true
+    fi
+    sleep 1
     kill -KILL -- "-$CHECKPOINT_PID" 2>/dev/null || true
   fi
   wait "$CHECKPOINT_PID" 2>/dev/null || true

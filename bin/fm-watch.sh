@@ -669,7 +669,7 @@ fm_active_check_stop() {
   [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
   # Allow the timeout supervisor to retire and reap its own child group.
   i=0
-  while [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [ "$i" -lt 150 ]; do
+  while [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [ "$i" -lt 50 ]; do
     sleep 0.01
     i=$((i + 1))
   done

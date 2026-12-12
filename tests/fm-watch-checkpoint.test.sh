@@ -179,7 +179,7 @@ make_deadline_fixture() {
   mkdir -p "$dir/bin" "$dir/path"
   cp "$CHECKPOINT" "$dir/bin/fm-watch-checkpoint.sh"
   cp "$ROOT/bin/fm-timeout-lib.sh" "$dir/bin/"
-  for tool in bash dirname mktemp rm perl grep cat; do
+  for tool in bash dirname mktemp rm perl grep cat sleep; do
     path=$(command -v "$tool")
     ln -s "$path" "$dir/path/$tool"
   done
