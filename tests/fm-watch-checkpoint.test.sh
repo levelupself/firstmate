@@ -213,13 +213,15 @@ run_deadline_case() {
   local mode=$1 action=$2 dir pid i rc watcher child survivor=0 seconds=2
   dir=$(make_home "deadline-$mode-$action")
   make_deadline_fixture "$dir"
-  if [ "$mode" = installed ]; then
-    ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/timeout"
+  if [ "$mode" != fallback ]; then
+    ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/$([ "$mode" = installed ] && echo timeout || echo gtimeout)"
   fi
   [ "$action" = deadline ] || seconds=30
+  set -m
   PATH="$dir/path" FM_TEST_DEADLINE_DIR="$dir" \
     "$dir/bin/fm-watch-checkpoint.sh" --seconds "$seconds" >"$dir/out" 2>"$dir/err" &
   pid=$!
+  set +m
   for ((i=0; i<100; i++)); do
     [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] && break
     sleep 0.02
@@ -227,7 +229,8 @@ run_deadline_case() {
   [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] || fail "$mode fixture never started"
   watcher=$(cat "$dir/watcher"); child=$(cat "$dir/descendant")
   case "$action" in
-    TERM|HUP) kill -"$action" "$pid" ;;
+    TERM|HUP|INT) kill -"$action" "$pid" ;;
+    group-TERM) kill -TERM -- "-$pid" ;;
   esac
   for ((i=0; i<250; i++)); do
     deadline_pid_alive "$pid" || break
@@ -250,7 +253,8 @@ run_deadline_case() {
   kill -KILL "$watcher" "$child" 2>/dev/null || true
   [ "$survivor" = 0 ] || fail "$mode $action left an owned process alive beyond deadline plus grace"
   case "$action" in
-    TERM) expect_code 143 "$rc" "$mode cancellation status" ;;
+    TERM|group-TERM) expect_code 143 "$rc" "$mode cancellation status" ;;
+    INT) expect_code 130 "$rc" "$mode cancellation status" ;;
     HUP) expect_code 129 "$rc" "$mode cancellation status" ;;
     deadline)
       expect_code 124 "$rc" "$mode deadline status"
@@ -262,13 +266,17 @@ run_deadline_case() {
 
 test_checkpoint_hard_deadlines() {
   run_deadline_case installed deadline
+  run_deadline_case installed-gtimeout deadline
   run_deadline_case fallback deadline
 }
 
 test_checkpoint_cancellation() {
   run_deadline_case fallback TERM
   run_deadline_case fallback HUP
+  run_deadline_case fallback INT
+  run_deadline_case fallback group-TERM
   run_deadline_case installed TERM
+  run_deadline_case installed INT
 }
 
 test_checkpoint_signal_exit() {
@@ -282,12 +290,15 @@ test_checkpoint_signal_exit() {
       fi
       {
         printf '#!/usr/bin/env perl\n'
-        [ "$output" = quiet ] || printf 'print "signal: before death\\n";\n'
+        [ "$output" = quiet ] || printf '$|=1; print "signal: before death\\n";\n'
         printf 'kill "KILL", $$;\n'
       } > "$dir/bin/fm-watch.sh"
       rc=0
       PATH="$dir/path" "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" || rc=$?
       expect_code 137 "$rc" "$mode $output signal death status"
+      if [ "$output" = actionable ]; then
+        assert_contains "$(cat "$dir/out")" "signal: before death" "fixture did not emit actionable output"
+      fi
     done
   done
   pass "checkpoint preserves watcher signal death even after partial actionable output"
