@@ -279,6 +279,8 @@ SUB_HOME_PARENT_MARKER=".fm-secondmate-parent"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
 # shellcheck source=bin/fm-lock-lib.sh
@@ -647,9 +649,32 @@ if [ "${FM_TEARDOWN_GUARD_DONE:-0}" != 1 ]; then
 fi
 HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
-# tasktmp is recorded by fm-spawn for tasks that set up a per-task temp root
-# (/tmp/fm-<id>/); absent for tasks spawned before that change, so tolerate empty.
-TASK_TMP=$(grep '^tasktmp=' "$META" | cut -d= -f2- || true)
+# Ownership is checked again at each destructive use below. Never infer it
+# from the task name: old /tmp/fm-<id> paths can belong to several homes.
+TASK_TMP=$(fm_meta_get "$META" tasktmp)
+TASK_TMP_OWNER=$(fm_meta_get "$META" tasktmp_owner)
+if [ -n "$TASK_TMP" ] && [ -z "$TASK_TMP_OWNER" ]; then
+  echo "warning: preserving unowned legacy temporary root '$TASK_TMP' for $ID" >&2
+  TASK_TMP=
+fi
+# Retirement can remove the owner home/route before the final root deletion.
+if [ -n "$TASK_TMP" ]; then
+  fm_task_tmp_context "$FM_HOME" "$STATE" || exit 1
+fi
+validate_task_tmp_owner() {
+  [ -n "$TASK_TMP" ] || return 0
+  # A removed root needs no reaping/deletion. A dangling symlink still refuses.
+  if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
+    TASK_TMP=
+    return 0
+  fi
+  fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$TASK_TMP_HOME" "$TASK_TMP_STATE" "$ID" || {
+    echo "REFUSED: cannot verify temporary-root ownership for $ID; preserving '$TASK_TMP'" >&2
+    return 1
+  }
+}
+validate_task_tmp_owner || exit 1
+
 BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
   BUSY_GEN=$(cat "$STATE/$ID.busy-gen" 2>/dev/null || true)
@@ -3003,6 +3028,7 @@ backlog_refresh_reminder || exit 1
 # not by task-worktree cleanup.
 if [ "$KIND" != secondmate ] && [ "$TEARDOWN_COPY_RECORDS_ONLY" != 1 ]; then
   conclude_task_no_mistakes_run "$WT"
+  validate_task_tmp_owner || exit 1
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
   # TERM handlers and concluding runs can save work after the initial proof.
   # Repeat the complete proof before the first artifact prune or branch change.
@@ -3243,9 +3269,9 @@ fi
 remove_grok_turnend_auth "$STATE" "$ID" || exit 1
 remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
-# Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
-# Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
-[ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+# Revalidate the recorded allocation before deleting it; legacy roots stay.
+validate_task_tmp_owner || exit 1
+[ -z "$TASK_TMP" ] || rm -rf -- "$TASK_TMP"
 [ "$PRESERVE_PR_POLL" = 1 ] || remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 status_retire_presentation_task "$STATE" "$ID" || exit 1

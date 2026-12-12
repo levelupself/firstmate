@@ -3480,11 +3480,14 @@ test_leaked_tasktmp_process_is_reaped() {
   local case_dir rc pid
   case_dir=$(make_case leaked-tasktmp-reap)
   write_meta "$case_dir" no-mistakes ship
-  printf '%s\n' "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
-  mkdir -p "$case_dir/tasktmp"
+  # The fixture owns this allocation exactly as a spawn would.
+  # shellcheck source=bin/fm-task-tmp-lib.sh
+  . "$ROOT/bin/fm-task-tmp-lib.sh"
+  TMPDIR="$case_dir" fm_task_tmp_create "$ROOT" "$case_dir/state" task-x1 || fail "fixture allocation failed"
+  printf 'tasktmp=%s\ntasktmp_owner=%s\n' "$TASK_TMP" "$TASK_TMP_OWNER" >> "$case_dir/state/task-x1.meta"
   land_shippable_commit "$case_dir"
 
-  ( cd "$case_dir/tasktmp" && exec sleep 300 ) &
+  ( cd "$TASK_TMP" && exec sleep 300 ) &
   pid=$!
   disown
   sleep 0.3

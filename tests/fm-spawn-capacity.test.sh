@@ -29,9 +29,14 @@ set -u
 SPAWN="$ROOT/bin/fm-spawn.sh"
 TMP_ROOT=$(fm_test_tmproot fm-spawn-capacity)
 TASK_TMPS=()
+TEMP_CHILD=
 
 capacity_cleanup() {
   local d
+  if [ -n "$TEMP_CHILD" ]; then
+    kill "$TEMP_CHILD" 2>/dev/null || true
+    wait "$TEMP_CHILD" 2>/dev/null || true
+  fi
   for d in "${TASK_TMPS[@]:-}"; do
     [ -n "$d" ] && rm -rf "$d"
   done
@@ -221,8 +226,9 @@ run_spawn() {  # <case-dir> [FM_SPAWN_<name>=<value> ...] <spawn-args...>
       *) break ;;
     esac
   done
+  mkdir -p "$dir/tmp"
   env -u HERDR_ENV -u TMUX -u FM_SPAWN_MAX_ACTIVE -u FM_SPAWN_MAX_LOAD -u FM_SPAWN_MIN_MEM_GB \
-    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    TMPDIR="${FM_TEST_TMPDIR:-$dir/tmp}" PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_PROC_ROOT_OVERRIDE="$dir/proc" \
     FM_BACKEND=tmux FM_SPAWN_NO_GUARD=1 FM_SPAWN_CWD_PROOF_POLLS=1 \
     "${thresholds[@]+"${thresholds[@]}"}" "$SPAWN" "$@" 2>&1
@@ -385,6 +391,87 @@ test_host_without_proc_is_still_bounded_by_the_active_cap() {
   assert_contains "$out" 'notice:' "a host with no /proc readings must say the load and memory guard did not run"
   pass "fm-spawn: a host without /proc readings says so and stays bounded by the active-worker cap"
 }
+
+# Same task ID is legal in two independent homes. Drive allocation, recovery,
+# and cleanup through the public scripts, with an explicitly owned child in B.
+test_temp_roots_are_owned_by_home_and_reused_on_recovery() {
+  local a b id=shared-temp-id out rc root_a root_b owner_a
+  a=$(new_case temp-a "$id")
+  b=$(new_case temp-b "$id")
+  out=$(run_spawn "$a" "$id" "$a/proj" --mode no-mistakes --yolo off); rc=$?
+  expect_code 0 "$rc" "home A should spawn"$'\n'"$out"
+  out=$(run_spawn "$b" "$id" "$b/proj" --mode no-mistakes --yolo off); rc=$?
+  expect_code 0 "$rc" "home B should spawn"$'\n'"$out"
+  root_a=$(sed -n 's/^tasktmp=//p' "$a/home/state/$id.meta")
+  root_b=$(sed -n 's/^tasktmp=//p' "$b/home/state/$id.meta")
+  [ -n "$root_a" ] && [ -n "$root_b" ] && [ "$root_a" != "$root_b" ] \
+    || fail "same-named tasks in two homes share a temporary root: $root_a"
+  owner_a=$(sed -n 's/^tasktmp_owner=//p' "$a/home/state/$id.meta")
+  [ -n "$owner_a" ] || fail "spawn published no temporary-root owner"
+  printf 'A\n' > "$root_a/sentinel"
+  printf 'B\n' > "$root_b/sentinel"
+  ( cd "$root_b" && exec /bin/sleep 300 ) &
+  TEMP_CHILD=$!
+  /bin/sleep 0.2
+  kill -0 "$TEMP_CHILD" 2>/dev/null || fail "home B fixture child did not start"
+
+  out=$(FM_TEST_TMPDIR="$b/tmp" run_spawn "$a" "$id" --relaunch); rc=$?
+  expect_code 0 "$rc" "home A recovery should succeed"$'\n'"$out"
+  [ "$(sed -n 's/^tasktmp=//p' "$a/home/state/$id.meta")" = "$root_a" ] \
+    || fail "recovery replaced home A's recorded temporary root"
+  [ "$(sed -n 's/^tasktmp_owner=//p' "$a/home/state/$id.meta")" = "$owner_a" ] \
+    || fail "recovery replaced home A's temporary-root owner"
+  [ "$(cat "$root_a/sentinel")" = A ] || fail "recovery lost home A's files"
+  # A changed TMPDIR must not redirect recovery's already-owned root.
+  [ "$(grep '^export GOTMPDIR=' "$a/fake/keys" | tail -1)" = "export GOTMPDIR='$root_a/gotmp'" ] \
+    || fail "recovery did not export the recorded root"
+
+  # OS temporary cleanup must not force a replacement allocation on recovery.
+  rm -rf -- "$root_a"
+  out=$(run_spawn "$a" "$id" --relaunch); rc=$?
+  expect_code 0 "$rc" "a missing owned root should be restored at its recorded path"$'\n'"$out"
+  [ "$(sed -n 's/^tasktmp=//p' "$a/home/state/$id.meta")" = "$root_a" ] \
+    || fail "missing-root recovery changed the recorded path"
+  [ "$(sed -n 's/^tasktmp_owner=//p' "$a/home/state/$id.meta")" = "$owner_a" ] \
+    || fail "missing-root recovery changed the recorded allocation owner"
+  assert_present "$root_a/gotmp" "missing-root recovery did not restore its Go temp directory"
+
+  # A record borrowed from another home must never authorize recovery there.
+  cp "$a/home/state/$id.meta" "$a/original-meta"
+  sed "s|^tasktmp=.*|tasktmp=$root_b|" "$a/original-meta" > "$a/home/state/$id.meta"
+  cp "$a/home/state/$id.meta" "$a/bad-meta"
+  out=$(run_spawn "$a" "$id" --relaunch); rc=$?
+  [ "$rc" -ne 0 ] || fail "recovery accepted another home's root"
+  cmp -s "$a/bad-meta" "$a/home/state/$id.meta" || fail "refused recovery changed the recorded binding"
+  mv "$a/original-meta" "$a/home/state/$id.meta"
+
+  # Keep cleanup hermetic, including the global remote-orphan sweep.
+  mkdir -p "$a/code/bin"
+  local script
+  for script in "$ROOT"/bin/*; do ln -s "$script" "$a/code/bin/$(basename "$script")"; done
+  for tool in fm-remote-job-reap-orphans.sh fm-effort-store.sh; do
+    rm "$a/code/bin/$tool"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$a/code/bin/$tool"
+    chmod +x "$a/code/bin/$tool"
+  done
+  # No real pipeline or forge.
+  for tool in no-mistakes gh-axi gh remote-job; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$a/fakebin/$tool"
+    chmod +x "$a/fakebin/$tool"
+  done
+  out=$(env FM_ROOT_OVERRIDE="$a/code" FM_HOME="$a/home" FM_FAKE_DIR="$a/fake" FM_TEARDOWN_GUARD_DONE=1 \
+    PATH="$a/fakebin:$PATH" "$a/code/bin/fm-teardown.sh" "$id" 2>&1); rc=$?
+  expect_code 0 "$rc" "home A cleanup should succeed"$'\n'"$out"
+  assert_absent "$root_a" "cleanup must remove home A's owned root"
+  [ "$(cat "$root_b/sentinel")" = B ] || fail "home A cleanup removed home B's files"
+  kill -0 "$TEMP_CHILD" 2>/dev/null || fail "home A cleanup killed home B's child"
+  kill "$TEMP_CHILD" 2>/dev/null || true
+  wait "$TEMP_CHILD" 2>/dev/null || true
+  TEMP_CHILD=
+  pass "same-named tasks own distinct roots; recovery reuses A and cleanup preserves B's files and child"
+}
+
+test_temp_roots_are_owned_by_home_and_reused_on_recovery
 
 test_active_worker_cap_counts_live_unfinished_workers_only
 test_active_worker_cap_refusal_keeps_task_retryable

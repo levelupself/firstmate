@@ -159,8 +159,10 @@
 #   from that harness's launch rather than guessed.
 #   --env-file <path> exports every KEY=VALUE line of <path> into the task's
 #   pane shell before the launch command, through the same channel that ships
-#   GOTMPDIR, so the agent and every child process inherit it identically. An
-#   isolated copy does not inherit the ambient variables an ordinary pooled
+#   GOTMPDIR, so the agent and every child process inherit it identically.
+#   The tasktmp=/tasktmp_owner= allocation and recovery/cleanup ownership
+#   contract is owned by bin/fm-task-tmp-lib.sh.
+#   An isolated copy does not inherit the ambient variables an ordinary pooled
 #   copy happens to see, and a like-for-like comparison needs every arm to get
 #   the same environment mechanically rather than by a line in its brief. Blank
 #   lines and # comments are ignored; any other line must be KEY=VALUE with KEY
@@ -455,6 +457,8 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-trace-context-lib.sh
 . "$SCRIPT_DIR/fm-trace-context-lib.sh"
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 # shellcheck source=bin/fm-task-meta-lock-lib.sh
 . "$SCRIPT_DIR/fm-task-meta-lock-lib.sh"
 # shellcheck source=bin/fm-remote-readiness-lib.sh
@@ -938,6 +942,7 @@ SPAWN_POOL_LEASE_RETURN_ON_ABORT=0
 SPAWN_POOL_LEASE_LEDGER_ACQUIRED=0
 CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
+TASK_TMP_NEW=0
 
 parse_orca_worktree_result() {
   local raw=$1 rest
@@ -1095,6 +1100,7 @@ spawn_abort_cleanup() {
             [ -z "${MODE:-}" ] || echo "mode=$MODE"
             [ -z "${YOLO:-}" ] || echo "yolo=$YOLO"
             echo "tasktmp=${TASK_TMP:-}"
+            echo "tasktmp_owner=${TASK_TMP_OWNER:-}"
             echo "model=${MODEL:-default}"
             echo "effort=${EFFORT:-default}"
             echo "backend=orca"
@@ -1127,6 +1133,18 @@ spawn_abort_cleanup() {
   if [ "$CONFIG_INHERIT_LOCK_HELD" = 1 ]; then
     CONFIG_INHERIT_LOCK_HELD=0
     fm_lock_release "$CONFIG_INHERIT_LOCK" || true
+  fi
+  # A failed recovery can restore its prior record after allocating a root
+  # for legacy metadata. Retire only this invocation's unbound allocation;
+  # a published or restored binding always retains its own root.
+  if [ "$status" -ne 0 ] && [ "$TASK_TMP_NEW" = 1 ] \
+     && { [ "$(fm_meta_get "$STATE/$ID.meta" tasktmp)" != "$TASK_TMP" ] \
+       || [ "$(fm_meta_get "$STATE/$ID.meta" tasktmp_owner)" != "$TASK_TMP_OWNER" ]; }; then
+    if fm_task_tmp_valid "$TASK_TMP" "$TASK_TMP_OWNER" "$TASK_TMP_HOME" "$TASK_TMP_STATE" "$ID"; then
+      rm -rf -- "$TASK_TMP" || echo "warning: could not remove unrecorded temporary root '$TASK_TMP' after the failed spawn" >&2
+    else
+      echo "warning: preserving temporary root '$TASK_TMP' after its ownership could not be verified" >&2
+    fi
   fi
   # Last, after every endpoint cleanup above: the pane's shell may already sit
   # inside the leased copy, and `treehouse return` terminates the processes it
@@ -3692,13 +3710,24 @@ if [ "$STAMP_TASK" -eq 1 ]; then
   SPAWNED_AT=$(node "$FM_ROOT/bin/fm-task-session.mjs" init "$ID" "$SPAWNED_AT") || exit 1
 fi
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
-# create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
-# later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
-# targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
-TASK_TMP="/tmp/fm-$ID"
-mkdir -p "$TASK_TMP/gotmp"
+# Keep the recorded allocation across explicit recovery and fresh-interface
+# retries of a persistent task. Legacy roots have no ownership proof: preserve
+# them and record a private allocation rather than sharing another home's temp.
+TASK_TMP_META="$STATE/$ID.meta"
+[ "$RECOVERY" -eq 0 ] || TASK_TMP_META=$RELAUNCH_META
+TASK_TMP=$(fm_meta_get "$TASK_TMP_META" tasktmp)
+TASK_TMP_OWNER=$(fm_meta_get "$TASK_TMP_META" tasktmp_owner)
+if [ -n "$TASK_TMP" ] && [ -n "$TASK_TMP_OWNER" ]; then
+  fm_task_tmp_context "$FM_HOME" "$STATE" || exit 1
+  fm_task_tmp_recover "$TASK_TMP" "$TASK_TMP_OWNER" "$TASK_TMP_HOME" "$TASK_TMP_STATE" "$ID" || {
+    echo "error: cannot restore or verify the recorded temporary-root owner for $ID; preserving it and refusing launch" >&2
+    exit 1
+  }
+else
+  [ -z "$TASK_TMP" ] || echo "notice: preserving unowned legacy temporary root '$TASK_TMP'; allocating a private root for $ID" >&2
+  fm_task_tmp_create "$FM_HOME" "$STATE" "$ID" || exit 1
+  TASK_TMP_NEW=1
+fi
 
 # Per-harness turn-end hook where enabled: a file that touches
 # state/<id>.turn-ended when the agent finishes a turn. Worktree-resident hooks
@@ -4195,7 +4224,7 @@ fi
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree worktree_allocation pool_lease_id allocation_project project harness kind mode yolo tasktmp spawned_at incarnation_at model effort env_file busy_gen spawn_gen traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id home projects control_relaunch_tx", keys, " ")
+      split("window endpoint_task_id worktree worktree_allocation pool_lease_id allocation_project project harness kind mode yolo tasktmp tasktmp_owner spawned_at incarnation_at model effort env_file busy_gen spawn_gen traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id home projects control_relaunch_tx", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -4214,6 +4243,7 @@ preserve_relaunch_meta() {
   [ -z "$MODE" ] || echo "mode=$MODE"
   [ -z "$YOLO" ] || echo "yolo=$YOLO"
   echo "tasktmp=$TASK_TMP"
+  echo "tasktmp_owner=$TASK_TMP_OWNER"
   echo "spawned_at=$SPAWNED_AT"
   echo "incarnation_at=$INCARNATION_AT"
   echo "model=${MODEL:-default}"
@@ -4431,7 +4461,7 @@ spawn_record_traceparent() {
 if [ "$KIND" != secondmate ]; then
   "$FM_ROOT/bin/fm-backlog-integrity.sh" start "$ID" || exit 1
 fi
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+spawn_send_text_line "$T" "export GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp")"
 # The caller's --env-file (or a recovery's recorded env_file=) rides the same
 # channel as GOTMPDIR, one export per variable, shell-quoted, before launch.
 if [ -n "$ENV_FILE" ]; then
