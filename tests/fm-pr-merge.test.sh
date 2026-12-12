@@ -63,6 +63,82 @@ trap cleanup_merge_cases EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Immutable readiness and native merge fixtures shared by the forge scenarios.
+add_readiness_mock() {
+  local case_dir=$1
+  mkdir -p "$case_dir/nativebin"
+  printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$case_dir/current-head"
+  cat > "$case_dir/forge-readiness" <<'SH'
+#!/usr/bin/env bash
+case_dir=${FM_TEST_GH_AXI_LOG%/*}
+if [ "${1:-}" = api ] && [[ " $* " = *"head_sha: .head.sha"* ]]; then
+  printf 'head_sha: %s\nmergeable_state: %s\n' \
+    "${FM_TEST_BAD_HEAD:-$(cat "$case_dir/current-head")}" "${FM_TEST_MERGEABLE_STATE:-clean}"
+  exit 0
+fi
+if [ "${1:-} ${2:-} ${3:-}" = 'api POST graphql' ]; then
+  head=
+  for arg in "$@"; do case "$arg" in head=*) head=${arg#head=} ;; esac; done
+  # The requested SHA must select the commit whose checks are being read.
+  [[ " $* " = *'object(oid: $head)'* ]] || exit 1
+  printf '%s\n' "$head" >> "$case_dir/checked-heads"
+  [ -n "$head" ] || exit 1
+  state=${FM_TEST_CHECK_STATE:-passing}
+  [ "$head" != bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ] || state=failing
+  case "$state" in
+    passing|skipped) rollup=SUCCESS; count=2 ;;
+    expected) rollup=EXPECTED; count=1 ;;
+    failing) rollup=FAILURE; count=2 ;;
+    pending) rollup=PENDING; count=2 ;;
+    absent) rollup=null; count=0 ;;
+  esac
+  evidence_head=${FM_TEST_EVIDENCE_HEAD:-$head}
+  if [ "${FM_TEST_ALL_SCALARS_QUOTED:-0}" = 1 ]; then
+    evidence_head="\"$evidence_head\""
+  fi
+  printf 'checked_head: %s\nrollup_state: %s\ncheck_count: %s\n' \
+    "$evidence_head" "$rollup" "$count"
+  if [ "${FM_TEST_MOVE_HEAD:-}" = during-readiness ]; then
+    printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
+  fi
+  exit 0
+fi
+if [ "${1:-} ${2:-}" = 'pr checks' ] && [ "${FM_TEST_MOVE_HEAD:-}" = during-readiness ]; then
+  printf '%s\n' 'summary: "2 passed, 0 failed, 2 total"'
+  printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
+  exit 0
+fi
+exit 99
+SH
+  cat > "$case_dir/nativebin/gh" <<'SH'
+#!/usr/bin/env bash
+case_dir=${FM_TEST_GH_AXI_LOG%/*}
+if [ "${1:-} ${2:-}" != 'pr merge' ]; then
+  exec "$case_dir/fakebin/gh" "$@"
+fi
+printf '%s\n' "$*" >> "$case_dir/gh-native.log"
+if [ "${FM_TEST_MOVE_HEAD:-}" = at-merge ]; then
+  printf '%s\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$case_dir/current-head"
+fi
+args=()
+expected=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --match-head-commit) expected=$2; shift 2 ;;
+    --match-head-commit=*) expected=${1#*=}; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+if [ -n "$expected" ] && [ "$expected" != "$(cat "$case_dir/current-head")" ]; then
+  echo 'error: pull request head does not match expected commit' >&2
+  exit 1
+fi
+# Existing forge fixtures own the merge outcomes and confirmation timing.
+exec "$case_dir/fakebin/gh-axi" "${args[@]}"
+SH
+  chmod +x "$case_dir/forge-readiness" "$case_dir/nativebin/gh"
+}
+
 # Build a fresh sandbox for one test case: a state dir with a task meta and a
 # fakebin with a gh-axi mock that records how it was invoked. Echoes the case dir.
 make_case() {
@@ -70,6 +146,7 @@ make_case() {
   case_dir="$TMP_ROOT/$name"
   fakebin="$case_dir/fakebin"
   mkdir -p "$case_dir/state" "$case_dir/data" "$fakebin"
+  add_readiness_mock "$case_dir"
   cp "$ROOT/.tasks.toml" "$case_dir/.tasks.toml"
   fm_write_meta "$case_dir/state/task-x1.meta" \
     "window=fm-task-x1" \
@@ -120,6 +197,9 @@ add_gh_mocks() {
   local case_dir=$1 head=$2
 cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -205,6 +285,9 @@ add_gh_mocks_merge_fails() {
   local case_dir=$1
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -247,7 +330,7 @@ run_pr_merge() {
   FM_PROJECTS_OVERRIDE="$case_dir/projects" \
   FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
   FM_TEST_MERGE_COMMIT="$(sed -n '1p' "$case_dir/merge-commit" 2>/dev/null || true)" \
-  PATH="$case_dir/fakebin:$PATH" \
+  PATH="$case_dir/nativebin:$case_dir/fakebin:$PATH" \
     "$PR_MERGE" "$@"
   rc=$?
   if [ "${case_dir##*/}" = unsafe-url-segment ] && [ "$rc" -eq 2 ]; then
@@ -523,6 +606,7 @@ make_done_history_case() {
   local name=$1 case_dir
   case_dir="$TMP_ROOT/$name"
   mkdir -p "$case_dir/state" "$case_dir/data" "$case_dir/fakebin" "$case_dir/projects"
+  add_readiness_mock "$case_dir"
   cp "$ROOT/.tasks.toml" "$case_dir/.tasks.toml"
   add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   : > "$case_dir/gh-axi.log"
@@ -872,6 +956,9 @@ test_unconfirmed_merge_remains_prepared() {
   : > "$case_dir/gh-axi.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -926,6 +1013,9 @@ test_gh_axi_scalar_envelopes_do_not_hide_landed_merge() {
   : > "$case_dir/gh-axi.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -1002,6 +1092,9 @@ test_post_merge_confirmation_retries_transient_comparison() {
   : > "$case_dir/gh-axi.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -1073,6 +1166,9 @@ test_post_merge_confirmation_exhaustion_remains_prepared() {
   : > "$case_dir/gh-axi.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -1139,6 +1235,9 @@ test_unreadable_merge_state_refuses_before_merge() {
   : > "$case_dir/gh-axi.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -1225,6 +1324,7 @@ test_missing_meta_with_wrong_done_pr_refuses() {
   case_dir="$TMP_ROOT/wrong-done-pr"
   fakebin="$case_dir/fakebin"
   mkdir -p "$case_dir/state" "$case_dir/data" "$fakebin"
+  add_readiness_mock "$case_dir"
   cp "$ROOT/.tasks.toml" "$case_dir/.tasks.toml"
   add_gh_mocks "$case_dir" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   : > "$case_dir/gh-axi.log"
@@ -1332,6 +1432,9 @@ test_conflicting_concurrent_requests_merge_only_one_pr() {
   : > "$case_dir/gh-axi.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+"${FM_TEST_GH_AXI_LOG%/*}/forge-readiness" "$@"
+readiness_rc=$?
+[ "$readiness_rc" = 99 ] || exit "$readiness_rc"
 if [ "${1:-}" = api ] && [[ " $* " = *"{base_ref: .base.ref}"* ]]; then
   printf 'base_ref: %s\n' "${FM_TEST_REGISTRATION_BASE:-main}"
   exit 0
@@ -1512,7 +1615,7 @@ test_method_equals_merge_method_not_overridden() {
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/23 -- --method=merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "method-equals-merge-method: fm-pr-merge failed"
 
-  grep -qxF 'pr merge 23 --repo example/repo --method=merge' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 23 --repo example/repo --merge' "$case_dir/gh-axi.log" \
     || fail "method-equals-merge-method: caller --method=merge was not forwarded without an extra default --squash"
   pass "fm-pr-merge respects --method=<value> as an explicit merge method"
 }
@@ -1645,12 +1748,115 @@ test_evidence_reader_distinguishes_missing_and_invalid_fields() {
   pass 'forge evidence distinguishes absent fields from malformed or duplicate present fields'
 }
 
+test_prepared_retry_revalidates_default_destination() {
+  local case_dir rc=0
+  case_dir=$(make_case retargeted-prepared)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  FM_TEST_CHECK_STATE=pending run_pr_merge "$case_dir" task-x1 \
+    https://github.com/example/repo/pull/201 > "$case_dir/first.out" 2> "$case_dir/first.err" || rc=$?
+  expect_code 1 "$rc" 'retargeted-prepared: pending preparation must refuse'
+  assert_grep 'phase=prepared' "$case_dir/data/pr-merges/task-x1.receipt" 'missing prepared receipt'
+  rc=0
+  FM_TEST_REGISTRATION_BASE=release run_pr_merge "$case_dir" task-x1 \
+    https://github.com/example/repo/pull/201 > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  assert_absent "$case_dir/gh-axi.log.merged" 'retargeted-prepared: wrong destination reached forge mutation'
+  expect_code 1 "$rc" 'retargeted-prepared: retargeted retry must refuse'
+  assert_grep 'wrong-base' "$case_dir/err" 'retargeted-prepared: missing destination diagnostic'
+  pass 'prepared retries revalidate the current default destination before mutation'
+}
+
+test_done_history_revalidates_default_destination() {
+  local case_dir rc=0
+  case_dir=$(make_done_history_case wrong-base-done)
+  printf '%s\n' '## Done' \
+    '- [x] delivered-x1 - Delivered https://github.com/example/repo/pull/21 (merged 2026-08-18)' \
+    > "$case_dir/data/backlog.md"
+  FM_TEST_REGISTRATION_BASE=release run_pr_merge "$case_dir" delivered-x1 \
+    https://github.com/example/repo/pull/21 > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  assert_absent "$case_dir/gh-axi.log.merged" 'wrong-base-done: wrong destination reached forge mutation'
+  expect_code 1 "$rc" 'wrong-base-done: initial Done-history request must refuse'
+  assert_grep 'wrong-base' "$case_dir/err" 'wrong-base-done: missing destination diagnostic'
+  pass 'first Done-history requests verify the current default destination before mutation'
+}
+
+test_head_bound_merge_unchanged_success() {
+  local case_dir
+  case_dir=$(make_case unchanged-head)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/202 \
+    > "$case_dir/out" 2> "$case_dir/err" || fail "unchanged-head: $(cat "$case_dir/err")"
+  assert_grep 'match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    "$case_dir/gh-native.log" 'unchanged-head: native merge did not carry checked head'
+  grep -qxF aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$case_dir/checked-heads" \
+    || fail 'unchanged-head: green evidence was not read for immutable A'
+  pass 'unchanged head A merges with its checked SHA as the forge precondition'
+}
+
+test_head_move_during_readiness_cannot_mix_evidence() {
+  local case_dir rc=0
+  case_dir=$(make_case moving-head)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  FM_TEST_MOVE_HEAD=during-readiness run_pr_merge "$case_dir" task-x1 \
+    https://github.com/example/repo/pull/203 > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  assert_absent "$case_dir/gh-axi.log.merged" 'moving-head: unchecked B was merged after green A'
+  expect_code 1 "$rc" 'moving-head: forge must reject replacement B'
+  assert_grep 'match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    "$case_dir/gh-native.log" 'moving-head: checks for A were paired with another SHA'
+  assert_grep 'head does not match expected commit' "$case_dir/err" 'moving-head: missing atomic refusal'
+  assert_grep 'phase=prepared' "$case_dir/data/pr-merges/task-x1.receipt" 'moving-head: lost retry provenance'
+  pass 'head movement during readiness cannot combine green A with merge SHA B'
+}
+
+test_head_moves_after_readiness() {
+  local case_dir rc=0
+  case_dir=$(make_case after-readiness)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  # Interleave the remote push at the actual native merge call, after evidence.
+  FM_TEST_MOVE_HEAD=at-merge run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/204 \
+    > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  assert_absent "$case_dir/gh-axi.log.merged" 'after-readiness: unchecked replacement reached mutation'
+  expect_code 1 "$rc" 'after-readiness: expected-head precondition must refuse'
+  assert_grep 'head does not match expected commit' "$case_dir/err" 'after-readiness: missing atomic refusal'
+  pass 'head movement after green evidence is rejected atomically by the forge'
+}
+
+test_quoted_checked_head_is_normalized() {
+  local case_dir rc=0
+  case_dir=$(make_case quoted-checked-head)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  FM_TEST_ALL_SCALARS_QUOTED=1 run_pr_merge "$case_dir" task-x1 \
+    https://github.com/example/repo/pull/206 > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  expect_code 0 "$rc" "quoted-checked-head: valid quoted evidence refused: $(cat "$case_dir/err")"
+  assert_grep 'match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    "$case_dir/gh-native.log" 'quoted-checked-head: decoded SHA was not bound to merge'
+  pass 'quoted immutable-head evidence is normalized before the native merge'
+}
+
+test_mismatched_check_commit_refuses() {
+  local case_dir rc=0
+  case_dir=$(make_case mismatched-check-commit)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  FM_TEST_EVIDENCE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/205 \
+    > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  assert_absent "$case_dir/gh-axi.log.merged" 'mismatched-check-commit: accepted another commit evidence'
+  expect_code 1 "$rc" 'mismatched-check-commit: mismatched evidence must refuse'
+  pass 'checks returned for another commit cannot authorize the captured head'
+}
+
 # Optional named cases retain the same executable test interface for focused regressions.
 if [ "$#" -gt 0 ]; then
   for test_case in "$@"; do "$test_case"; done
   exit 0
 fi
 
+test_prepared_retry_revalidates_default_destination
+test_done_history_revalidates_default_destination
+test_head_bound_merge_unchanged_success
+test_head_move_during_readiness_cannot_mix_evidence
+test_head_moves_after_readiness
+test_quoted_checked_head_is_normalized
+test_mismatched_check_commit_refuses
 test_captured_forge_response_confirms_already_landed_merge
 test_evidence_reader_distinguishes_missing_and_invalid_fields
 test_scalar_styles_confirm_without_retry

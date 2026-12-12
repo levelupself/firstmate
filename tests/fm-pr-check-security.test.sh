@@ -101,6 +101,22 @@ SH
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+if [ "${1:-} ${2:-}" = 'pr merge' ]; then
+  args=()
+  matched=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --match-head-commit)
+        [ "${2:-}" = "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" ] || exit 1
+        matched=1
+        shift 2
+        ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [ "$matched" = 1 ] || exit 1
+  exec gh-axi "${args[@]}"
+fi
 case " $* " in
   *" headRefOid "*) printf '%s\n' "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" ;;
   *" createdAt "*)
@@ -117,6 +133,16 @@ SH
   cat > "$fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
+if [ "${1:-}" = api ] && [[ " $* " = *"head_sha: .head.sha"* ]]; then
+  printf 'head_sha: %s\nmergeable_state: clean\n' \
+    "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}"
+  exit "${FM_TEST_GH_AXI_RC:-0}"
+fi
+if [ "${1:-} ${2:-} ${3:-}" = 'api POST graphql' ]; then
+  printf 'checked_head: %s\nrollup_state: SUCCESS\ncheck_count: 1\n' \
+    "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}"
+  exit "${FM_TEST_GH_AXI_RC:-0}"
+fi
 case "${1:-} ${2:-}" in
   "pr checks"*)
     printf '%s\n' 'summary: "1 passed, 0 failed, 0 skipped, 0 pending, 1 total"'

@@ -42,14 +42,20 @@
 # the forge merge time when available. An unavailable forge time stays empty
 # rather than becoming "now".
 # The full canonical GitHub PR URL is parsed by bin/fm-pr-lib.sh and the derived
-# owner/repository and PR number are passed to gh-axi as separate arguments.
+# owner/repository and PR number are passed to forge tools as separate arguments.
 # Before an unmerged PR reaches the forge mutation, bin/fm-pr-checks.sh must
-# report passing; failing and ABSENT checks both preserve prepared provenance
-# and refuse the merge.
+# report passing for checked_head; failing and ABSENT checks both preserve
+# prepared provenance and refuse the merge. Every authorization revalidates the
+# current default destination immediately before mutation. GitHub cannot bind
+# that base atomically: a retarget after this read remains a residual race.
+# Native gh pr merge carries --match-head-commit because gh-axi 0.1.29 silently
+# drops it. The forge must reject a replacement head rather than merge it.
 #
 # Merge method defaults to --squash when the caller passes none of --squash,
 # --merge, --rebase, or --method after the optional -- separator. Extra args
-# must not include --repo or -R because the repository comes only from the URL.
+# must not include --repo or -R because the repository comes only from the URL,
+# or --match-head-commit because the checked evidence owns that condition.
+# gh-axi's --method form is translated to native gh's method flag.
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [-- <extra gh-axi pr merge args>]
 set -eu
 
@@ -104,6 +110,10 @@ reject_repo_overrides() {
     case "$arg" in
       --repo|--repo=*|-R|-R?*)
         echo "error: extra merge arguments must not override the repository" >&2
+        return 1
+        ;;
+      --match-head-commit|--match-head-commit=*)
+        echo "error: extra merge arguments must not override the checked head" >&2
         return 1
         ;;
     esac
@@ -527,6 +537,30 @@ if ! caller_has_merge_method "$@"; then
   merge_args=(--squash)
 fi
 
+# Preserve gh-axi's supported --method syntax when using native gh.
+native_args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --method)
+      [ "$#" -ge 2 ] || { echo "error: --method requires a value" >&2; exit 1; }
+      method=$2
+      shift 2
+      ;;
+    --method=*) method=${1#*=}; shift ;;
+    --body|--body-file|--subject)
+      [ "$#" -ge 2 ] || { echo "error: $1 requires a value" >&2; exit 1; }
+      native_args+=("$1" "$2")
+      shift 2
+      continue
+      ;;
+    *) native_args+=("$1"); shift; continue ;;
+  esac
+  case "$method" in
+    merge|squash|rebase) native_args+=("--$method") ;;
+    *) echo "error: --method must be merge, squash, or rebase" >&2; exit 1 ;;
+  esac
+done
+
 if load_merge_evidence; then
   :
 else
@@ -550,12 +584,23 @@ else
           exit 1
           ;;
       esac
+      CHECKED_HEAD=$(printf '%s\n' "$CHECK_REPORT" | sed -n 's/^checked_head: \([0-9a-f]*\)$/\1/p')
+      fm_pr_head_valid "$CHECKED_HEAD" || {
+        echo "error: PR checked head is unavailable; provenance remains prepared" >&2
+        exit 1
+      }
+      fm_pr_require_default_base github github.com "$PR_OWNER/$PR_REPO" "$PR_NUMBER" || {
+        echo "error: PR default-branch destination could not be verified; provenance remains prepared" >&2
+        exit 1
+      }
       ;;
     4) echo "error: invalid forge evidence; provenance remains prepared" >&2; exit 1 ;;
     2) echo "error: merged PR default-branch evidence is unavailable; provenance remains prepared" >&2; exit 1 ;;
     *) echo "error: forge merge state is unavailable; provenance remains prepared" >&2; exit 1 ;;
   esac
-  gh-axi pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" "${merge_args[@]+"${merge_args[@]}"}" "$@"
+  gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
+    "${merge_args[@]+"${merge_args[@]}"}" "${native_args[@]+"${native_args[@]}"}" \
+    --match-head-commit "$CHECKED_HEAD"
   load_post_merge_evidence || {
     merge_evidence_rc=$?
     if [ "$merge_evidence_rc" -eq 4 ]; then

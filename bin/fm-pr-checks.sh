@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Report a GitHub PR's CI checks as exactly one of passing, failing, or ABSENT.
+# checked_head is a bare SHA for the immutable commit whose rollup was read;
+# it must be used as the merge's expected-head condition. Never combine checks
+# read by PR number with a head SHA obtained in a later request.
 # ABSENT means gh-axi found no registered checks and is never a passing result.
 # A pending check is failing for merge-readiness purposes, while skipped checks
 # do not prevent an otherwise passing result.
@@ -23,53 +26,45 @@ PR_OWNER=$FM_PR_OWNER
 PR_REPO=$FM_PR_REPO
 PR_NUMBER=$FM_PR_NUMBER
 
-if ! CHECKS_OUTPUT=$(gh-axi pr checks "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO"); then
+if ! HEAD_OUTPUT=$(gh-axi api "/repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER" \
+  --jq '{head_sha: .head.sha, mergeable_state: .mergeable_state}'); then
+  echo "error: PR head and mergeable state are unavailable" >&2
+  exit 1
+fi
+HEAD_FIELDS=$(printf '%s\n' "$HEAD_OUTPUT" | python3 "$SCRIPT_DIR/fm-pr-evidence.py" readiness) || exit 1
+mapfile -t fields <<< "$HEAD_FIELDS"
+CHECKED_HEAD=${fields[0]}
+MERGEABLE_STATE=${fields[1]}
+
+# Query the commit object by immutable OID, not the moving PR reference.
+# The rollup covers all contexts, avoiding a first-page-only green result.
+# SUCCESS includes neutral/skipped CheckRuns; EXPECTED StatusContexts, like
+# skipped checks in the existing reporter, do not prevent readiness.
+# shellcheck disable=SC2016 # GraphQL variables stay literal; URL segments are validated.
+CHECK_QUERY='query($head: GitObjectID!) {
+  repository(owner: "'"$PR_OWNER"'", name: "'"$PR_REPO"'") {
+    object(oid: $head) { ... on Commit {
+      oid
+      statusCheckRollup { state contexts { totalCount } }
+    } }
+  }
+}'
+if ! CHECKS_OUTPUT=$(gh-axi api POST graphql --field "query=$CHECK_QUERY" \
+  --field "head=$CHECKED_HEAD" \
+  --jq 'if .errors then error("commit checks unavailable") else
+    .data.repository.object | {checked_head: .oid, rollup_state: .statusCheckRollup.state,
+    check_count: (if .statusCheckRollup == null then 0 else .statusCheckRollup.contexts.totalCount end)} end'); then
   echo "error: PR CI checks are unavailable" >&2
   exit 1
 fi
-if ! MERGEABLE_OUTPUT=$(gh-axi api "/repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER" \
-  --jq '{mergeable_state: .mergeable_state}'); then
-  echo "error: PR mergeable state is unavailable" >&2
+CHECK_FIELDS=$(printf '%s\n' "$CHECKS_OUTPUT" | python3 "$SCRIPT_DIR/fm-pr-evidence.py" checks) || exit 1
+mapfile -t fields <<< "$CHECK_FIELDS"
+if [ "${fields[0]}" != "$CHECKED_HEAD" ]; then
+  echo "error: PR CI evidence belongs to a different commit" >&2
   exit 1
 fi
 
-MERGEABLE_STATE=$(printf '%s\n' "$MERGEABLE_OUTPUT" | sed -n \
-  -e 's/^mergeable_state: \([a-z_][a-z_]*\)$/\1/p' \
-  -e 's/^mergeable_state: "\([a-z_][a-z_]*\)"$/\1/p')
-case "$MERGEABLE_STATE" in
-  ''|*$'\n'*)
-    echo "error: PR mergeable state response is invalid" >&2
-    exit 1
-    ;;
-esac
-
-CHECK_STATE=
-if printf '%s\n' "$CHECKS_OUTPUT" | grep -Eq '^checks: .*no CI checks configured'; then
-  CHECK_STATE=ABSENT
-else
-  SUMMARY=$(printf '%s\n' "$CHECKS_OUTPUT" | sed -n 's/^summary: "\(.*\)"$/\1/p')
-  case "$SUMMARY" in
-    ''|*$'\n'*)
-      echo "error: PR CI check response is invalid" >&2
-      exit 1
-      ;;
-  esac
-  FAILED=$(printf '%s\n' "$SUMMARY" | sed -n 's/^[0-9][0-9]* passed, \([0-9][0-9]*\) failed.*$/\1/p')
-  PENDING=$(printf '%s\n' "$SUMMARY" | sed -n 's/^.* \([0-9][0-9]*\) pending, [0-9][0-9]* total$/\1/p')
-  [ -n "$PENDING" ] || PENDING=0
-  case "$FAILED:$PENDING" in
-    *[!0-9:]*|:*|*:)
-      echo "error: PR CI check summary is invalid" >&2
-      exit 1
-      ;;
-  esac
-  if [ "$FAILED" -eq 0 ] && [ "$PENDING" -eq 0 ]; then
-    CHECK_STATE=passing
-  else
-    CHECK_STATE=failing
-  fi
-fi
-
-printf 'check_state: %s\n' "$CHECK_STATE"
+printf 'check_state: %s\n' "${fields[1]}"
+printf 'checked_head: %s\n' "$CHECKED_HEAD"
 printf 'mergeable_state: %s\n' "$MERGEABLE_STATE"
-printf '%s\n' "$CHECKS_OUTPUT"
+printf '%s\n' "$CHECKS_OUTPUT" | sed '/^checked_head:/d'
