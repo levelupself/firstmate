@@ -261,7 +261,7 @@ test_drain_asserts_watcher_liveness() {
 }
 
 test_structural_signal_enrichment_preserves_raw_rows() {
-  local dir state out expected actual annotation_count outside perl_bin
+  local dir state out expected actual annotation_count outside perl_bin rc
   dir=$(make_case enrichment)
   state="$dir/state"
   out="$dir/drain.out"
@@ -299,9 +299,12 @@ SH
 
   FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_print_deduped "$2"' _ \
     "$ROOT/bin/fm-wake-lib.sh" "$state/.wake-queue" > "$expected"
+  rc=0
   PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_WAKE_ENRICH_SWAP_PATH="$state/task.status" \
-    FM_WAKE_ENRICH_SWAP_TARGET="$outside" FM_WAKE_ENRICH_REAL_PERL="$perl_bin" "$DRAIN" > "$out" \
-    || fail "structural enrichment drain failed"
+    FM_WAKE_ENRICH_SWAP_TARGET="$outside" FM_WAKE_ENRICH_REAL_PERL="$perl_bin" "$DRAIN" > "$out" 2> "$dir/drain.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "replaced snapshot file did not require a presentation retry"
+  grep -F 'WAKE_PRESENTATION_RETRY_REQUIRED:' "$dir/drain.err" >/dev/null \
+    || fail "replaced snapshot file omitted the presentation retry obligation"
   awk -F '\t' 'NF == 5 { print }' "$out" > "$actual"
   cmp -s "$expected" "$actual" || fail "enrichment changed or reordered an authoritative raw row"
 
@@ -374,16 +377,17 @@ wait_for_file_text() {  # <file> <fixed-text>
   return 1
 }
 
-test_slow_annotation_does_not_block_append_and_deleted_file_fails_open() {
-  local dir state out1 out2 pid
+test_slow_annotation_does_not_block_append_and_deleted_file_requires_retry() {
+  local dir state out1 out2 pid rc
   dir=$(make_case slow-annotation)
   state="$dir/state"
   out1="$dir/drain-one.out"
   out2="$dir/drain-two.out"
   printf 'done: disappears before bounded read\n' > "$state/slow.status"
+  printf 'needs-decision [key=independent]: survives disappearing annotation\nworking: routine progress\n' > "$state/other.status"
   append_wake "$state" signal slow.status "signal: slow" || fail "slow status wake append failed"
 
-  FM_STATE_OVERRIDE="$state" FM_WAKE_ENRICH_TEST_DELAY=3 "$DRAIN" > "$out1" &
+  FM_STATE_OVERRIDE="$state" FM_WAKE_ENRICH_TEST_DELAY=3 "$DRAIN" > "$out1" 2> "$dir/drain.err" &
   pid=$!
   wait_for_file_text "$out1" "$(printf '\tsignal\tslow.status\t')" \
     || { kill "$pid" 2>/dev/null || true; fail "slow drain did not commit its raw row"; }
@@ -391,14 +395,23 @@ test_slow_annotation_does_not_block_append_and_deleted_file_fails_open() {
   append_wake "$state" signal next.status "signal: next" || fail "append blocked or failed during annotation"
   kill -0 "$pid" 2>/dev/null || fail "slow annotation finished before the concurrent append proved lock independence"
   rm -f "$state/slow.status"
-  wait "$pid" || fail "deleted status file made the committed drain fail"
+  rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -ne 0 ] || fail "deleted snapshot file did not require a presentation retry"
+  grep -F 'WAKE_PRESENTATION_RETRY_REQUIRED:' "$dir/drain.err" >/dev/null \
+    || fail "deleted snapshot file omitted the presentation retry obligation"
+  if grep -F 'WAKE_ACK_REQUIRED:' "$dir/drain.err" >/dev/null; then
+    fail "deleted snapshot file offered an all-handled acknowledgement"
+  fi
+  grep -F 'other [key=independent] needs-decision: survives disappearing annotation' "$out1" >/dev/null \
+    || fail "disappearing annotation suppressed the independent decision"
   grep -F "$(printf '\tsignal\tslow.status\t')" "$out1" >/dev/null || fail "deleted status file hid the committed raw row"
   if grep -F ': slow.status:' "$out1" >/dev/null; then
     fail "status deleted during annotation still produced an annotation"
   fi
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out2" || fail "follow-up drain after concurrent append failed"
   grep -F "$(printf '\tsignal\tnext.status\t')" "$out2" >/dev/null || fail "concurrent append was not left for the next drain"
-  pass "slow annotation releases the append lock and a deleted status file fails open"
+  pass "slow annotation releases the append lock and a deleted snapshot file requires retry without hiding independent decisions"
 }
 
 test_wake_publish_requires_atomic_recovery_evidence() {
@@ -805,7 +818,7 @@ test_drain_dedupes_obvious_duplicates
 test_drain_asserts_watcher_liveness
 test_structural_signal_enrichment_preserves_raw_rows
 test_enrichment_preserves_all_unread_lines_and_status_file_failures
-test_slow_annotation_does_not_block_append_and_deleted_file_fails_open
+test_slow_annotation_does_not_block_append_and_deleted_file_requires_retry
 test_wake_publish_requires_atomic_recovery_evidence
 test_legacy_generationless_wake_is_adopted
 test_stale_recovery_generation_cannot_touch_a_newer_episode
