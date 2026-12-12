@@ -1388,21 +1388,77 @@ test_coordination_zombie() {
 }
 
 test_coordination_bounded() {
-  local dir state rc
+  local dir state rc pid
   dir=$(make_case coordination-bounded)
   state="$dir/state"
   # Use a live legacy owner: missing incarnation evidence must not permit theft.
   mkdir "$state/.wake-queue.lock"
   printf '%s\n' "$$" > "$state/.wake-queue.lock/pid"
   rc=0
-  FM_STATE_OVERRIDE="$state" timeout 5 bash -c '
+  FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     fm_lock_acquire_wait "$STATE/.wake-queue.lock" 1
-  ' _ "$LIB" > "$dir/out" 2> "$dir/err" || rc=$?
+  ' _ "$LIB" > "$dir/out" 2> "$dir/err" &
+  pid=$!
+  wait_for_exit "$pid" 50 || rc=$?
   [ "$rc" -eq 75 ] || fail "bounded acquisition did not return unavailable (75), got $rc"
   grep -F 'lock unavailable:' "$dir/err" >/dev/null || fail "bounded acquisition did not explain the unavailable lock"
   [ "$(cat "$state/.wake-queue.lock/pid")" = "$$" ] || fail "bounded acquisition stole a live legacy holder"
   pass "coordination: bounded waits report unavailable and preserve live legacy holders"
+}
+
+test_coordination_callers() {
+  local dir state lock operation rc pid
+  dir=$(make_case coordination-callers)
+  state="$dir/state"
+  for operation in append recovery snapshot arm-check drain; do
+    lock="$state/.wake-queue.lock"
+    case "$operation" in recovery|snapshot) lock="$state/.watcher-down.lock" ;; esac
+    mkdir "$lock"
+    printf '%s\n' "$$" > "$lock/pid"
+    rc=0
+    FM_WAKE_LOCK_TIMEOUT=0 FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      case "$2" in
+        append) fm_wake_append check test "check: test" ;;
+        recovery) fm_recovery_marker_publish "$STATE/.watcher-down" ;;
+        snapshot) fm_recovery_marker_snapshot "$STATE/.watcher-down" ;;
+        arm-check) fm_recovery_marker_arm_check "$STATE/.watcher-down" ;;
+        drain) "$3" ;;
+      esac
+    ' _ "$LIB" "$operation" "$DRAIN" > "$dir/$operation.out" 2> "$dir/$operation.err" &
+    pid=$!
+    wait_for_exit "$pid" 50 || rc=$?
+    [ "$rc" -eq 75 ] || fail "$operation did not propagate lock unavailable (75), got $rc"
+    [ ! -e "$state/.wake-queue" ] || fail "$operation wrote a queue without acquiring its lock"
+    [ ! -e "$state/.watcher-down" ] || fail "$operation wrote recovery without acquiring its lock"
+    [ "$(cat "$lock/pid")" = "$$" ] || fail "$operation stole a live legacy holder"
+    rm "$lock/pid"
+    rmdir "$lock"
+  done
+  pass "coordination: queue, recovery, and drain callers propagate bounded failure without writing"
+}
+
+test_coordination_live() {
+  local dir state
+  dir=$(make_case coordination-live)
+  state="$dir/state"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    mkdir "$STATE/.fixture.lock"
+    printf "%s\n" "$2" > "$STATE/.fixture.lock/pid"
+    fm_pid_identity "$2" > "$STATE/.fixture.lock/pid-identity" || exit 10
+    touch -t 200001010000 "$STATE/.fixture.lock"
+    rc=0
+    fm_lock_acquire_wait "$STATE/.fixture.lock" 0 || rc=$?
+    [ "$rc" -eq 75 ] || exit 11
+    [ "$(cat "$STATE/.fixture.lock/pid")" = "$2" ] || exit 12
+    # An unreadable identity is insufficient evidence of death or PID reuse.
+    fm_pid_identity() { return 1; }
+    fm_lock_try_acquire "$STATE/.fixture.lock" && exit 13
+    [ "$(cat "$STATE/.fixture.lock/pid")" = "$2" ] || exit 14
+  ' _ "$LIB" "$$" > "$dir/out" 2> "$dir/err" || fail "an old live holder or unknown incarnation was stolen"
+  pass "coordination: live slow holders and unknown identities remain protected"
 }
 
 test_coordination_recorded() {
@@ -1487,8 +1543,11 @@ SH
 
 # Keep the high-contention legacy suite available while allowing this focused
 # group to run serially on CPU-constrained certification hosts.
+if [ "${1:-}" = --case ]; then
+  case "${2:-}" in test_*) "$2"; exit $? ;; *) exit 2 ;; esac
+fi
 if [ "${1:-}" = --coordination ]; then
-  for coordination_case in ${2:-reused zombie bounded recorded replacement}; do
+  for coordination_case in ${2:-reused zombie bounded callers live recorded replacement}; do
     "test_coordination_$coordination_case"
   done
   exit 0
@@ -1529,6 +1588,6 @@ test_watch_stands_down_at_once_behind_recorded_peer
 test_cycle_exit_ledger_links_successor_and_stays_bounded
 test_stopped_watcher_is_live_but_stale_then_exit_is_classified
 
-for coordination_case in reused zombie bounded recorded replacement; do
+for coordination_case in reused zombie bounded callers live recorded replacement; do
   "test_coordination_$coordination_case"
 done
