@@ -983,8 +983,9 @@ fm_wake_clean_field() {
 # publish the high-water first, then the counter, before committing any new row.
 # A partial publication can leave a gap but cannot reuse a visible sequence.
 # Repair a damaged copy from surviving evidence; refuse if an established space
-# has no readable boundary. Removing ALL evidence cannot be distinguished from
-# a fresh home, so these records are not disposable caches.
+# has no readable boundary, including an existing empty queue with no counters.
+# Removing ALL queue/counter evidence cannot be distinguished from a fresh home,
+# so these records are not disposable caches.
 # Stay within AWK's exact integer range because drain compares numeric cutoffs.
 # Atomic rename prevents torn readers; it is not a power-loss fsync guarantee.
 FM_WAKE_SEQUENCE=
@@ -1023,6 +1024,7 @@ fm_wake_sequence_checkpoint_locked() { # [reserve]
   done
   if [ -e "$FM_WAKE_QUEUE" ] || [ -L "$FM_WAKE_QUEUE" ]; then
     [ -f "$FM_WAKE_QUEUE" ] && [ ! -L "$FM_WAKE_QUEUE" ] || return 1
+    established=true
     value=$(awk -F '\t' '
       NF >= 5 {
         if ($2 !~ /^[0-9]+$/ || $2 + 0 > 9007199254740991) bad=1
@@ -1039,8 +1041,6 @@ fm_wake_sequence_checkpoint_locked() { # [reserve]
     if [ -n "$value" ]; then
       known=true
       [ "$value" -le "$maximum" ] || maximum=$value
-    elif [ -s "$FM_WAKE_QUEUE" ]; then
-      established=true
     fi
   fi
   if [ "$known" = false ] && [ "$established" = true ]; then
