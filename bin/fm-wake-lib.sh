@@ -989,7 +989,7 @@ fm_wake_clean_field() {
 # Atomic rename prevents torn readers; it is not a power-loss fsync guarantee.
 FM_WAKE_SEQUENCE=
 fm_wake_sequence_checkpoint_locked() { # [reserve]
-  local mode=${1:-checkpoint} path value maximum=0 known=false established=false tmp
+  local mode=${1:-checkpoint} path value maximum=0 known=false established=false tmp read_status
   local counter="$STATE/.wake-queue.seq" high_water="$STATE/.wake-queue.high-water"
   FM_WAKE_SEQUENCE=
   for path in "$counter" "$high_water"; do
@@ -1000,9 +1000,21 @@ fm_wake_sequence_checkpoint_locked() { # [reserve]
         return 1
       fi
       value=$(awk '
-        NR != 1 || $0 !~ /^[0-9]+$/ || $0 + 0 > 9007199254740991 { bad=1 }
-        END { if (NR != 1 || bad) exit 1; printf "%.0f\n", $0 + 0 }
-      ' "$path") || value=''
+        NR != 1 || $0 !~ /^[0-9]+$/ { bad=1 }
+        $0 ~ /^[0-9]+$/ && $0 + 0 > 9007199254740991 { overflow=1 }
+        END {
+          if (overflow) exit 2
+          if (NR != 1 || bad) exit 1
+          printf "%.0f\n", $0 + 0
+        }
+      ' "$path") || {
+        read_status=$?
+        if [ "$read_status" -eq 2 ]; then
+          echo "wake queue: sequence evidence exceeds the supported exact range: $path" >&2
+          return 1
+        fi
+        value=''
+      }
       if [ -n "$value" ]; then
         known=true
         [ "$value" -le "$maximum" ] || maximum=$value
