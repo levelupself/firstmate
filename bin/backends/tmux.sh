@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # bin/backends/tmux.sh - the tmux session-provider adapter.
 #
-# Reference backend (AGENTS.md section 8; data/fm-backend-design-d7). P1 moves
-# the tmux command sequences that fm-send.sh, fm-peek.sh, fm-watch.sh,
-# fm-spawn.sh, and fm-teardown.sh already ran inline into named functions
-# here, running the EXACT same commands in the EXACT same order, so the
-# default (tmux, `backend=` absent) path stays byte-identical. Sourced only
-# through bin/fm-backend.sh's fm_backend_source, never directly.
+# Provides the tmux primitives used by fm-send.sh, fm-peek.sh, fm-watch.sh,
+# fm-spawn.sh, and fm-teardown.sh. Sourced only through bin/fm-backend.sh's
+# fm_backend_source, never directly.
 #
 # Worktree acquisition (leasing a copy, running `treehouse enter` into it
 # inside the pane, and polling the pane's cwd) is unchanged by this
@@ -17,8 +14,8 @@
 # The verified composer/busy-detection and verify-and-retry-submit primitives
 # already live in bin/fm-tmux-lib.sh, shared with the away-mode daemon
 # (bin/fm-supervise-daemon.sh); this adapter sources that file and re-exports
-# its submit core under the backend's naming convention rather than
-# duplicating it, so the two consumers cannot drift apart.
+# its submit core after resolving the exact pane, so the two consumers share
+# destination resolution and delivery verification.
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-tmux-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
@@ -43,20 +40,22 @@ fm_backend_tmux_capture() {  # <target> <lines>
   tmux capture-pane -p -t "$1" -S -"$2"
 }
 
-# fm_backend_tmux_send_key: one named key. Mirrors fm-send.sh's --key path:
-# `tmux display-message -p -t "$T" '#{pane_id}' >/dev/null`, then
-# `tmux send-keys -t "$T" "$2"`.
+# fm_backend_tmux_send_key: resolve one exact destination before sending a key.
 fm_backend_tmux_send_key() {  # <target> <key>
-  tmux display-message -p -t "$1" '#{pane_id}' >/dev/null
-  tmux send-keys -t "$1" "$2"
+  local pane
+  pane=$(fm_tmux_resolve_pane "$1") || return 1
+  tmux send-keys -t "$pane" "$2"
 }
 
 # fm_backend_tmux_send_text_submit: type <text> into <target> once, then
 # submit with Enter, retried (Enter only, never retyped) until the composer
-# clears. Re-exports fm_tmux_submit_core (bin/fm-tmux-lib.sh) verbatim; see
-# that file for the composer-verification contract and echoed verdicts.
+# clears. Pins the destination before calling fm_tmux_submit_core; see
+# bin/fm-tmux-lib.sh for resolution and the composer-verification contract.
 fm_backend_tmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
-  fm_tmux_submit_core "$@"
+  local pane
+  pane=$(fm_tmux_resolve_pane "$1") || return 1
+  shift
+  fm_tmux_submit_core "$pane" "$@"
 }
 
 # fm_backend_tmux_container_ensure: reuse the current tmux session when

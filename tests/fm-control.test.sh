@@ -80,6 +80,7 @@ make_tmux_stub() {  # <dir> -> echoes fakebin dir
 set -u
 D=$FM_FAKE_DIR
 case "${1:-}" in
+  list-panes) printf '%%1\n%%1\n'; exit 0 ;;
   send-keys)
     shift
     literal=0
@@ -123,7 +124,7 @@ case "${1:-}" in
         *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
       esac
     done
-    printf 'fakepane\n'; exit 0 ;;
+    printf '%%1\n'; exit 0 ;;
   capture-pane)
     if [ -f "$D/pane" ]; then cat "$D/pane"; else printf '╭────╮\n│    │\n╰────╯\n'; fi
     exit 0 ;;

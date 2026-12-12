@@ -47,6 +47,41 @@
 . "$(dirname -- "${BASH_SOURCE[0]}")/fm-cursor-lib.sh"
 
 
+# fm_tmux_resolve_pane: resolve an exact named window or stable endpoint to a
+# pane ID once. Inventory membership prevents display-message's fallback to
+# another pane from becoming delivery authority. Every subsequent operation
+# must retain the returned ID, even if the name is recreated or focus changes.
+fm_tmux_resolve_pane() {  # <target> -> %<pane-id>
+  local target=${1:-} session window exact snapshot panes pane
+  case "$target" in
+    %*|@*) exact=$target ;;
+    *:*)
+      session=${target%%:*}
+      window=${target#*:}
+      [ -n "$session" ] && [ -n "$window" ] || return 1
+      case "$window" in *:*) return 1 ;; esac
+      case "$session" in =*|\$*) ;; *) session="=$session" ;; esac
+      case "$window" in =*|@*) ;; *) window="=$window" ;; esac
+      exact="$session:$window"
+      ;;
+    *) return 1 ;;
+  esac
+  # Both reads run in one non-waiting tmux command sequence. A different
+  # client cannot replace a pane between inventory and selection; an invalid
+  # inventory target stops the sequence before display-message can fall back.
+  snapshot=$(tmux list-panes -t "$exact" -F '#{pane_id}' \; \
+    display-message -p -t "$exact" '#{pane_id}' 2>/dev/null) || return 1
+  case "$snapshot" in *$'\n'*) ;; *) return 1 ;; esac
+  panes=${snapshot%$'\n'*}
+  pane=${snapshot##*$'\n'}
+  case "$pane" in
+    %*) case "${pane#%}" in ''|*[!0-9]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$panes" | grep -Fqx -- "$pane" || return 1
+  printf '%s\n' "$pane"
+}
+
 # fm_tmux_strip_ghost: thin adapter over the shared, fleet-wide ghost extractor
 # fm_composer_strip_ghost (bin/fm-composer-lib.sh). It drops de-emphasised
 # ghost/placeholder runs - dim/faint (SGR 2, claude's/codex's/cursor's ghost) AND a

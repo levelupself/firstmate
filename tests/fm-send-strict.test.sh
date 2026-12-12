@@ -21,6 +21,9 @@ make_stubs() {  # <dir> -> echoes fakebin dir
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
+  list-panes)
+    if [ "${FM_FAKE_TMUX_DEAD_TARGET:-}" = sess:missing ]; then exit 1; fi
+    printf '%%1\n%%1\n'; exit 0 ;;
   send-keys)
     shift
     literal=0
@@ -101,8 +104,8 @@ test_exact_lane_id_send_still_works() {
     "$SEND" mpf-lane-m8 "lost dispatch" >/dev/null 2>"$err"; rc=$?
   expect_code 0 "$rc" "exact task id send should succeed when metadata exists"
   got=$(cat "$log")
-  assert_contains "$got" "target=sess:fm-mpf-lane-m8 literal=1 arg=lost dispatch" "exact id should type literal text to the meta target"
-  assert_contains "$got" "target=sess:fm-mpf-lane-m8 literal=0 arg=Enter" "exact id should submit with Enter"
+  assert_contains "$got" "target=%1 literal=1 arg=lost dispatch" "exact id should type literal text to the meta target"
+  assert_contains "$got" "target=%1 literal=0 arg=Enter" "exact id should submit with Enter"
   pass "fm-send strict: exact task/lane ids resolve through home metadata"
 }
 
@@ -191,8 +194,8 @@ test_healthy_fm_id_send_still_works() {
     "$SEND" fm-lane-ok "hello captain" >/dev/null 2>"$err"; rc=$?
   expect_code 0 "$rc" "healthy fm-id send should succeed"
   got=$(cat "$log")
-  assert_contains "$got" "target=sess:fm-lane-ok literal=1 arg=hello captain" "healthy send should type literal text to the meta target"
-  assert_contains "$got" "target=sess:fm-lane-ok literal=0 arg=Enter" "healthy send should submit with Enter"
+  assert_contains "$got" "target=%1 literal=1 arg=hello captain" "healthy send should type literal text to the meta target"
+  assert_contains "$got" "target=%1 literal=0 arg=Enter" "healthy send should submit with Enter"
   assert_contains "$(cat "$err")" "requested message WILL still be sent" "fm-send guard banner should keep send-specific continuation wording"
   pass "fm-send strict: healthy fm-<id> sends still type once and submit"
 }
@@ -213,7 +216,7 @@ test_key_send_exit_status_follows_delivery() {
   PATH="$fb:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_TMUX_LOG="$log" FM_SEND_SETTLE=0 \
     "$SEND" lane-key --key Escape >/dev/null 2>"$err"; rc=$?
   expect_code 0 "$rc" "a delivered --key interrupt should report success"
-  assert_contains "$(cat "$log")" "target=sess:fm-lane-key literal=0 arg=Escape" "the delivered case should send the named key"
+  assert_contains "$(cat "$log")" "target=%1 literal=0 arg=Escape" "the delivered case should send the named key"
 
   : > "$log"
   PATH="$fb:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_TMUX_LOG="$log" FM_SEND_SETTLE=0 \
@@ -221,9 +224,136 @@ test_key_send_exit_status_follows_delivery() {
     "$SEND" lane-key --key Escape >/dev/null 2>"$err"; rc=$?
   [ "$rc" -ne 0 ] || fail "an undelivered --key interrupt reported success"
   assert_contains "$(cat "$err")" "key 'Escape' not sent" "the undelivered case should name the key that failed"
-  assert_contains "$(cat "$log")" "target=sess:fm-lane-key literal=0 arg=Escape" "the undelivered case should still have attempted the send"
+  assert_contains "$(cat "$log")" "target=%1 literal=0 arg=Escape" "the undelivered case should still have attempted the send"
   pass "fm-send --key: exit status follows delivery, and an undelivered key never reports success"
 }
+
+# Exercise tmux's actual selector semantics on a private server. Only the
+# composer rendering is synthetic; endpoint resolution, sends and captures
+# execute against real panes running cat, never a worker or command shell.
+setup_real_tmux() {
+  if [ -n "${REAL_TMUX:-}" ]; then
+    "$REAL_TMUX" -L "$FM_REAL_SOCKET" kill-server 2>/dev/null || true
+  fi
+  command -v tmux >/dev/null 2>&1 || { echo "skip: tmux not found"; exit 0; }
+  REAL_TMUX=$(command -v tmux)
+  REAL_CASE="$TMP_ROOT/real-${FM_SEND_EXACT_CASE:-all}"
+  mkdir -p "$REAL_CASE/fakebin" "$REAL_CASE/home/state"
+  export REAL_TMUX FM_REAL_SOCKET="fm-send-exact-$$" FM_REAL_LOG="$REAL_CASE/tmux.log"
+  export FM_REAL_REPLACED="$REAL_CASE/replaced"
+  trap '"$REAL_TMUX" -L "$FM_REAL_SOCKET" kill-server 2>/dev/null || true; fm_test_cleanup' EXIT
+  "$REAL_TMUX" -L "$FM_REAL_SOCKET" -f /dev/null new-session -d -s sess -n anchor 'exec cat'
+  cat > "$REAL_CASE/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$FM_REAL_LOG"
+case "$1" in
+  list-panes|display-message)
+    output=$("$REAL_TMUX" -L "$FM_REAL_SOCKET" "$@") || exit $?
+    # Recreate only the task endpoint, after the identity read completes.
+    # Both an old display-message preflight and the fixed resolver hit this.
+    if [ "${FM_REAL_REPLACE:-0}" = 1 ] && [ ! -e "$FM_REAL_REPLACED" ]; then
+      : > "$FM_REAL_REPLACED"
+      "$REAL_TMUX" -L "$FM_REAL_SOCKET" kill-window -t '=sess:=fm-a'
+      "$REAL_TMUX" -L "$FM_REAL_SOCKET" new-window -d -t '=sess:' -n fm-a 'exec cat'
+    fi
+    printf '%s\n' "$output"
+    ;;
+  capture-pane)
+    "$REAL_TMUX" -L "$FM_REAL_SOCKET" "$@" >/dev/null || exit $?
+    printf '╭────╮\n│    │\n╰────╯\n'
+    ;;
+  *) exec "$REAL_TMUX" -L "$FM_REAL_SOCKET" "$@" ;;
+esac
+SH
+  chmod +x "$REAL_CASE/fakebin/tmux"
+  fm_write_meta "$REAL_CASE/home/state/a.meta" "window=sess:fm-a" "kind=ship"
+  printf 'needs-decision [key=choice]: choose\n' > "$REAL_CASE/home/state/a.status"
+}
+
+real_send() {
+  env PATH="$REAL_CASE/fakebin:$PATH" FM_HOME="$REAL_CASE/home" \
+    FM_ROOT_OVERRIDE="$REAL_CASE/home" FM_SEND_SETTLE=0 FM_SEND_SLEEP=0 \
+    "$SEND" "$@" > "$REAL_CASE/out" 2> "$REAL_CASE/err"
+}
+
+assert_no_real_send() {
+  local description=$1
+  if rg -q '^send-keys ' "$FM_REAL_LOG"; then
+    fail "$description attempted a send: $(cat "$FM_REAL_LOG")"
+  fi
+  assert_no_grep 'resolved [key=' "$REAL_CASE/home/state/a.status" "$description closed a decision"
+}
+
+test_missing_exact_window_never_reaches_prefix_neighbor() {
+  local selector rc
+  setup_real_tmux
+  "$REAL_TMUX" -L "$FM_REAL_SOCKET" new-window -d -t '=sess:' -n fm-a2 'exec cat'
+  for selector in a fm-a sess:fm-a ses:fm-a2; do
+    : > "$FM_REAL_LOG"
+    real_send "$selector" 'wrong-worker-text'; rc=$?
+    [ "$rc" -ne 0 ] || fail "missing exact $selector text send reported success with live fm-a2"
+    assert_no_real_send "missing $selector text"
+    : > "$FM_REAL_LOG"
+    real_send "$selector" --key Escape; rc=$?
+    [ "$rc" -ne 0 ] || fail "missing exact $selector key send reported success with live fm-a2"
+    assert_no_real_send "missing $selector key"
+  done
+  : > "$FM_REAL_LOG"
+  real_send a --resolve-key choice 'wrong-answer'; rc=$?
+  [ "$rc" -ne 0 ] || fail "missing exact task reported delivered decision answer"
+  assert_no_real_send 'missing decision destination'
+  pass "fm-send: missing exact names never send text/keys to a prefix neighbor or close decisions"
+}
+
+test_replacement_after_resolution_never_receives_send() {
+  local mode rc capture
+  setup_real_tmux
+  for mode in key text answer; do
+    "$REAL_TMUX" -L "$FM_REAL_SOCKET" new-window -d -t '=sess:' -n fm-a 'exec cat'
+    rm -f "$FM_REAL_REPLACED"
+    : > "$FM_REAL_LOG"
+    case "$mode" in
+      key) FM_REAL_REPLACE=1 real_send a --key Escape; rc=$? ;;
+      text) FM_REAL_REPLACE=1 real_send sess:fm-a 'replacement-text'; rc=$? ;;
+      answer) FM_REAL_REPLACE=1 real_send a --resolve-key choice 'replacement-answer'; rc=$? ;;
+    esac
+    [ -e "$FM_REAL_REPLACED" ] || fail "$mode race did not replace the resolved endpoint"
+    [ "$rc" -ne 0 ] || fail "$mode send reached a same-named replacement after resolution"
+    assert_no_grep 'resolved [key=' "$REAL_CASE/home/state/a.status" 'replacement closed a decision'
+    # Stable-ID sends may be attempted and fail; no successful send may reach
+    # the newly created pane. The real server must show no supplied text.
+    capture=$("$REAL_TMUX" -L "$FM_REAL_SOCKET" capture-pane -p -t '=sess:=fm-a')
+    [ -z "${capture//[[:space:]]/}" ] || fail "$mode replacement received input: $capture"
+    "$REAL_TMUX" -L "$FM_REAL_SOCKET" kill-window -t '=sess:=fm-a'
+  done
+  pass "fm-send: replacing the exact endpoint after resolution never redirects text, keys or answers"
+}
+
+test_exact_real_target_retains_one_pane() {
+  local rc pane capture
+  setup_real_tmux
+  "$REAL_TMUX" -L "$FM_REAL_SOCKET" new-window -d -t '=sess:' -n fm-a 'exec cat'
+  pane=$("$REAL_TMUX" -L "$FM_REAL_SOCKET" display-message -p -t '=sess:=fm-a' '#{pane_id}')
+  real_send a --resolve-key choice 'exact-delivery'; rc=$?
+  expect_code 0 "$rc" "live exact target must accept text"
+  assert_grep 'resolved [key=choice]' "$REAL_CASE/home/state/a.status" 'confirmed exact delivery must close its decision'
+  assert_grep "send-keys -t $pane -l exact-delivery" "$FM_REAL_LOG" 'literal text must use the resolved pane ID'
+  assert_grep "send-keys -t $pane Enter" "$FM_REAL_LOG" 'Enter must use the same resolved pane ID'
+  rg -q "^capture-pane .* -t $pane " "$FM_REAL_LOG" || fail 'confirmation must read the same pane ID'
+  real_send sess:fm-a --key C-l; rc=$?
+  expect_code 0 "$rc" "live explicit target must accept keys"
+  assert_grep "send-keys -t $pane C-l" "$FM_REAL_LOG" 'key must use the resolved pane ID'
+  capture=$("$REAL_TMUX" -L "$FM_REAL_SOCKET" capture-pane -p -t "$pane")
+  assert_contains "$capture" exact-delivery 'text must actually arrive at the real exact pane'
+  pass "fm-send: exact legacy task and explicit targets deliver through one stable pane ID"
+}
+
+case "${FM_SEND_EXACT_CASE:-}" in
+  missing) test_missing_exact_window_never_reaches_prefix_neighbor; exit ;;
+  replacement) test_replacement_after_resolution_never_receives_send; exit ;;
+  positive) test_exact_real_target_retains_one_pane; exit ;;
+esac
 
 test_exact_lane_id_send_still_works
 test_key_send_exit_status_follows_delivery
@@ -233,3 +363,7 @@ test_prefixless_herdr_pane_id_fails
 test_unmatched_single_colon_target_must_exist
 test_fm_prefixed_herdr_session_is_an_explicit_target
 test_healthy_fm_id_send_still_works
+
+test_missing_exact_window_never_reaches_prefix_neighbor
+test_replacement_after_resolution_never_receives_send
+test_exact_real_target_retains_one_pane

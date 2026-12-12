@@ -822,6 +822,8 @@ pane_path() {
   if [ "\$(cat '$CASE_DIR/current-window' 2>/dev/null)" = "fm-$id2" ]; then printf '%s' '$wt2'; else printf '%s' "\${FM_FAKE_PANE_PATH:-}"; fi
 }
 case "\$*" in
+  list-panes*) printf '%s\\n' '%1' '%1'; exit 0 ;;
+  *"#{pane_id}"*) printf '%s\\n' '%1'; exit 0 ;;
   *"#{pane_current_path}"*) pane_path; printf '\\n'; exit 0 ;;
 esac
 case "\${1:-}" in

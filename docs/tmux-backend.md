@@ -81,7 +81,9 @@ The one remaining rendered-tail reader is Grok's isolated fallback inside that c
 The submit acknowledgement and away-mode supervisor-pane busy guard below still consult rendered output, but only to decide whether input can be delivered, never to decide recorded task state.
 The supervisor guard selects only the detected primary harness's signature rather than a global union of vendor patterns.
 
-`bin/fm-tmux-lib.sh` owns exact type-and-submit mechanics.
+`bin/fm-tmux-lib.sh` owns exact destination resolution and type-and-submit mechanics.
+Named send destinations must match the session and window exactly, then resolve to a stable pane ID before delivery.
+The send retains that ID for text, keys, Enter retries, interrupt clearing, and confirmation reads, so a prefix neighbor, changed active pane, or same-named replacement cannot receive the operation.
 It types a message once and retries Enter only until the composer clears.
 Only a proven empty composer is a positive delivery acknowledgement.
 Text left in established structure remains `pending`, text in ambiguous structure remains unproven, and unreadable or unsafe state remains unknown.
