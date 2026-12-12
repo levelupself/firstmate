@@ -1459,6 +1459,21 @@ test_coordination_live() {
   pass "coordination: live slow holders and unknown identities remain protected"
 }
 
+test_coordination_presentation() {
+  local dir state pid rc=0
+  dir=$(make_case coordination-presentation)
+  state="$dir/state"
+  mkdir "$state/.status-presentation-lock"
+  printf '%s\n' "$$" > "$state/.status-presentation-lock/pid"
+  FM_BACKEND=tmux FM_WAKE_LOCK_TIMEOUT=0 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/out" 2> "$dir/err" &
+  pid=$!
+  wait_for_exit "$pid" 50 || rc=$?
+  [ "$rc" -ne 124 ] || fail "status presentation waited beyond the bounded supervision budget"
+  grep -F 'lock unavailable:' "$dir/err" >/dev/null || fail "status presentation did not explain unavailable coordination"
+  [ "$(cat "$state/.status-presentation-lock/pid")" = "$$" ] || fail "status presentation stole a live holder"
+  pass "coordination: status presentation returns within its lock budget"
+}
+
 test_coordination_recorded() {
   local dir state
   dir=$(make_case coordination-recorded)
@@ -1574,7 +1589,7 @@ if [ "${1:-}" = --case ]; then
   case "${2:-}" in test_*) "$2"; exit $? ;; *) exit 2 ;; esac
 fi
 if [ "${1:-}" = --coordination ]; then
-  for coordination_case in ${2:-reused zombie bounded callers live recorded serialized replacement}; do
+  for coordination_case in ${2:-reused zombie bounded callers live presentation recorded serialized replacement}; do
     "test_coordination_$coordination_case"
   done
   exit 0
@@ -1615,6 +1630,6 @@ test_watch_stands_down_at_once_behind_recorded_peer
 test_cycle_exit_ledger_links_successor_and_stays_bounded
 test_stopped_watcher_is_live_but_stale_then_exit_is_classified
 
-for coordination_case in reused zombie bounded callers live recorded serialized replacement; do
+for coordination_case in reused zombie bounded callers live presentation recorded serialized replacement; do
   "test_coordination_$coordination_case"
 done
