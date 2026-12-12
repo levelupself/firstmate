@@ -181,6 +181,8 @@ fm_test_reap_orphans
 # sets FM_FAKE_SHELL_CWD only when it deliberately drives the reported path and
 # the shell's real location apart. Every other sent line falls through to the
 # fake's own dispatch, unexecuted.
+# The live shell also has a stable pane ID for exact send resolution; its
+# inventory and selected ID are returned together for the resolver's tmux batch.
 fm_fake_pane_shell() {
   local fake=$1 default=${2:-} fallback tmp
   if [ -n "$default" ]; then
@@ -193,6 +195,12 @@ fm_fake_pane_shell() {
   {
     head -n 1 "$fake"
     cat <<SH
+if [ "\${1:-}" = list-panes ] && [ "\${5:-}" = '#{pane_id}' ]; then
+  printf '%%1\\n%%1\\n'; exit 0
+fi
+if [ "\${1:-}" = display-message ] && [ "\${5:-}" = '#{pane_id}' ]; then
+  printf '%%1\\n'; exit 0
+fi
 if [ "\${1:-}" = send-keys ] && [ "\${2:-}" = -t ]; then
   case "\${4:-}" in
     pwd|pwd\ *) ( cd "$fallback" && eval "\$4" ) || true ;;

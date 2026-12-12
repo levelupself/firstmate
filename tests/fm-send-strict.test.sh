@@ -23,7 +23,7 @@ set -u
 case "${1:-}" in
   list-panes)
     if [ "${FM_FAKE_TMUX_DEAD_TARGET:-}" = sess:missing ]; then exit 1; fi
-    printf '%%1\n'; exit 0 ;;
+    printf '%%1\n%%1\n'; exit 0 ;;
   send-keys)
     shift
     literal=0

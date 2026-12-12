@@ -438,7 +438,7 @@ set -u
 case "${1:-}" in
   display-message) printf '%%1\n'; exit 0 ;;
   has-session) exit 0 ;;
-  list-panes) printf '%%1\n'; exit 0 ;;
+  list-panes) printf '%%1\n%%1\n'; exit 0 ;;
   list-windows) printf 'fm-send:0\n'; exit 0 ;;
   send-keys)
     shift

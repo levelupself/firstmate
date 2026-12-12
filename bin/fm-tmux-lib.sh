@@ -52,7 +52,7 @@
 # another pane from becoming delivery authority. Every subsequent operation
 # must retain the returned ID, even if the name is recreated or focus changes.
 fm_tmux_resolve_pane() {  # <target> -> %<pane-id>
-  local target=${1:-} session window exact panes pane
+  local target=${1:-} session window exact snapshot panes pane
   case "$target" in
     %*|@*) exact=$target ;;
     *:*)
@@ -66,8 +66,14 @@ fm_tmux_resolve_pane() {  # <target> -> %<pane-id>
       ;;
     *) return 1 ;;
   esac
-  panes=$(tmux list-panes -t "$exact" -F '#{pane_id}' 2>/dev/null) || return 1
-  pane=$(tmux display-message -p -t "$exact" '#{pane_id}' 2>/dev/null) || return 1
+  # Both reads run in one non-waiting tmux command sequence. A different
+  # client cannot replace a pane between inventory and selection; an invalid
+  # inventory target stops the sequence before display-message can fall back.
+  snapshot=$(tmux list-panes -t "$exact" -F '#{pane_id}' \; \
+    display-message -p -t "$exact" '#{pane_id}' 2>/dev/null) || return 1
+  case "$snapshot" in *$'\n'*) ;; *) return 1 ;; esac
+  panes=${snapshot%$'\n'*}
+  pane=${snapshot##*$'\n'}
   case "$pane" in
     %*) case "${pane#%}" in ''|*[!0-9]*) return 1 ;; esac ;;
     *) return 1 ;;

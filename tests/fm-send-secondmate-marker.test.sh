@@ -38,7 +38,7 @@ make_stubs() {  # <dir> -> echoes fakebin dir
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  list-panes) printf '%%1\n'; exit 0 ;;
+  list-panes) printf '%%1\n%%1\n'; exit 0 ;;
   send-keys)
     shift
     literal=0
