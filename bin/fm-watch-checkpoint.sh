@@ -56,6 +56,18 @@ trap 'rm -f "$OUT" "$ERR" "$COMMAND_STATUS"' EXIT
 
 CHECKPOINT_PID=
 CANCEL_RC=
+checkpoint_retire() {
+  [ -n "$CHECKPOINT_PID" ] || return 0
+  # timeout can return as soon as its direct shell dies on TERM, leaving a
+  # resistant descendant behind before its own kill-after timer ever fires.
+  if kill -0 -- "-$CHECKPOINT_PID" 2>/dev/null; then
+    kill -TERM -- "-$CHECKPOINT_PID" 2>/dev/null || true
+    perl -e 'select undef, undef, undef, 0.2'
+    kill -KILL -- "-$CHECKPOINT_PID" 2>/dev/null || true
+  fi
+  wait "$CHECKPOINT_PID" 2>/dev/null || true
+}
+
 checkpoint_cancel() {
   local signal=$1 status=$2
   CANCEL_RC=$status
@@ -101,9 +113,10 @@ set +m
 RC=0
 wait "$CHECKPOINT_PID" 2>/dev/null || RC=$?
 if [ -n "$CANCEL_RC" ]; then
-  wait "$CHECKPOINT_PID" 2>/dev/null || true
+  checkpoint_retire
   exit "$CANCEL_RC"
 fi
+checkpoint_retire
 CHECKPOINT_PID=
 trap - HUP INT TERM
 if [ "$RC" -eq 137 ] && [ ! -s "$COMMAND_STATUS" ]; then
