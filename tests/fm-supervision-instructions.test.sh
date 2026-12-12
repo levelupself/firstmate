@@ -24,7 +24,7 @@ test_presentation_retry_is_required_for_every_primary_harness() {
   for harness in claude codex opencode pi pi-signed grok cursor unknown; do
     out=$("$RENDER" --harness "$harness")
     assert_contains "$out" 'WAKE_PRESENTATION_RETRY_REQUIRED' "$harness omitted presentation retry handling"
-    assert_contains "$out" 're-run `bin/fm-wake-drain.sh`' "$harness omitted the required drain retry"
+    assert_contains "$out" "re-run \`bin/fm-wake-drain.sh\`" "$harness omitted the required drain retry"
   done
   pass "all primary harnesses require presentation retry before acknowledgement"
 }
