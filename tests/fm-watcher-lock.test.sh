@@ -1538,7 +1538,7 @@ test_coordination_serialized() {
 
 test_coordination_replacement() {
   local dir state home fakebin owner successor unrelated arm i identity original_pid successor_alive=0
-  dir=$(make_case coordination-replacement)
+  dir=$(make_case "coordination-replacement-${1:-different-pid}")
   state="$dir/state"
   home="$dir/home"
   fakebin="$dir/fakebin"
@@ -1600,7 +1600,7 @@ SH
   [ "$(readlink "$state/.watch.lock")" = "$successor" ] || fail "restart removed a healthy successor lock"
   grep -F 'watcher: attached' "$dir/out" >/dev/null || fail "restart did not reconsider the replacement as a healthy successor"
   [ ! -e "$state/.watcher-down" ] || fail "restart published downtime for the healthy replacement"
-  pass "coordination: restart preserves and attaches to a healthy replacement"
+  pass "coordination: restart preserves and attaches to a healthy replacement (${1:-different-pid})"
 }
 
 test_coordination_replacement_same_pid() {
