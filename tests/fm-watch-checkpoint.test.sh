@@ -171,6 +171,126 @@ SH
   pass "TERM during nested command substitution exits through watcher cleanup"
 }
 
+
+# Exercise the public checkpoint beside an owned synthetic watcher, so each
+# process group can be tested without starting a fleet runtime.
+make_deadline_fixture() {
+  local dir=$1 tool path
+  mkdir -p "$dir/bin" "$dir/path"
+  cp "$CHECKPOINT" "$dir/bin/fm-watch-checkpoint.sh"
+  # The timeout helper is introduced by the fix; base runs only need the wrapper.
+  [ ! -f "$ROOT/bin/fm-timeout.sh" ] || cp "$ROOT/bin/fm-timeout.sh" "$dir/bin/"
+  for tool in bash dirname mktemp rm perl grep cat; do
+    path=$(command -v "$tool")
+    ln -s "$path" "$dir/path/$tool"
+  done
+  cat > "$dir/bin/fm-watch.sh" <<'SH'
+#!/usr/bin/env perl
+$SIG{TERM} = "IGNORE";
+my $child = fork;
+die "fork" unless defined $child;
+if (!$child) {
+  open my $f, ">", "$ENV{FM_TEST_DEADLINE_DIR}/descendant" or die $!;
+  print {$f} "$$\n"; close $f;
+  sleep 30;
+  exit;
+}
+open my $f, ">", "$ENV{FM_TEST_DEADLINE_DIR}/watcher" or die $!;
+print {$f} "$$\n"; close $f;
+sleep 30;
+SH
+  chmod +x "$dir/bin/fm-watch.sh"
+}
+
+# A zombie cannot execute or retain resources; some container init processes
+# defer reaping grandchildren, so assert liveness rather than PID existence.
+deadline_pid_alive() {
+  local stat
+  stat=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$stat" in ''|Z*) return 1 ;; esac
+}
+
+run_deadline_case() {
+  local mode=$1 action=$2 dir pid i rc watcher child survivor=0
+  dir=$(make_home "deadline-$mode-$action")
+  make_deadline_fixture "$dir"
+  if [ "$mode" = installed ]; then
+    ln -s "$(command -v timeout || command -v gtimeout)" "$dir/path/timeout"
+  fi
+  PATH="$dir/path" FM_TEST_DEADLINE_DIR="$dir" \
+    "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" &
+  pid=$!
+  for ((i=0; i<100; i++)); do
+    [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] && break
+    sleep 0.02
+  done
+  [ -s "$dir/watcher" ] && [ -s "$dir/descendant" ] || fail "$mode fixture never started"
+  watcher=$(cat "$dir/watcher"); child=$(cat "$dir/descendant")
+  case "$action" in
+    TERM|HUP) kill -"$action" "$pid" ;;
+  esac
+  for ((i=0; i<250; i++)); do
+    deadline_pid_alive "$pid" || break
+    sleep 0.02
+  done
+  if deadline_pid_alive "$pid"; then
+    survivor=1
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  rc=0
+  wait "$pid" 2>/dev/null || rc=$?
+  for ((i=0; i<100; i++)); do
+    if ! deadline_pid_alive "$watcher" && ! deadline_pid_alive "$child"; then break; fi
+    sleep 0.02
+  done
+  if deadline_pid_alive "$watcher" || deadline_pid_alive "$child"; then
+    survivor=1
+  fi
+  # Only PIDs emitted by the fixture we launched are eligible for cleanup.
+  kill -KILL "$watcher" "$child" 2>/dev/null || true
+  [ "$survivor" = 0 ] || fail "$mode $action left an owned process alive beyond deadline plus grace"
+  case "$action" in
+    TERM) expect_code 143 "$rc" "$mode cancellation status" ;;
+    HUP) expect_code 129 "$rc" "$mode cancellation status" ;;
+    deadline)
+      expect_code 124 "$rc" "$mode deadline status"
+      assert_contains "$(cat "$dir/out")" 'checkpoint: no actionable wake' "$mode lost quiet timeout distinction"
+      ;;
+  esac
+  pass "$mode checkpoint $action retires its resistant watcher and descendant"
+}
+
+test_checkpoint_hard_deadlines() {
+  run_deadline_case installed deadline
+  run_deadline_case fallback deadline
+}
+
+test_checkpoint_cancellation() {
+  run_deadline_case fallback TERM
+  run_deadline_case fallback HUP
+  run_deadline_case installed TERM
+}
+
+test_checkpoint_signal_exit() {
+  local dir rc
+  dir=$(make_home deadline-signal)
+  make_deadline_fixture "$dir"
+  printf '#!/usr/bin/env perl\nkill "KILL", $$;\n' > "$dir/bin/fm-watch.sh"
+  rc=0
+  PATH="$dir/path" "$dir/bin/fm-watch-checkpoint.sh" --seconds 2 >"$dir/out" 2>"$dir/err" || rc=$?
+  expect_code 137 "$rc" "fallback signal death status"
+  pass "checkpoint preserves watcher signal death"
+}
+
+# Optional function selection keeps adversarial regressions independently runnable.
+if [ "$#" -gt 0 ]; then
+  "$@"
+  exit
+fi
+
+test_checkpoint_hard_deadlines
+test_checkpoint_cancellation
+test_checkpoint_signal_exit
 test_quiet_checkpoint_exits_124_cleanly
 test_signal_passes_through_and_exits_zero
 test_registered_check_uses_preserved_watcher_environment
