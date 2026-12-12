@@ -237,6 +237,7 @@ STATE=${FM_FAKE_POOL_STATE:-$D/status.json}
 printf '%s\n' "$*" >> "$D/tmux.log"
 pane_cwd() { [ ! -f "$D/cwd" ] || cat "$D/cwd"; }
 case "${1:-}" in
+  list-panes) printf '%%1\n%%1\n'; exit 0 ;;
   has-session|new-session|set-window-option) exit 0 ;;
   list-windows)
     [ ! -f "$D/windows" ] || cat "$D/windows"
@@ -263,6 +264,7 @@ case "${1:-}" in
   display-message)
     for a in "$@"; do
       case "$a" in
+        *pane_id*) printf '%%1\n'; exit 0 ;;
         *pane_current_path*) pane_cwd; printf '\n'; exit 0 ;;
         *pane_current_command*) printf '%s\n' "${FM_FAKE_PANE_COMMAND:-bash}"; exit 0 ;;
         *pane_pid*) printf '%s\n' "${FM_FAKE_PANE_PID:-2147483646}"; exit 0 ;;

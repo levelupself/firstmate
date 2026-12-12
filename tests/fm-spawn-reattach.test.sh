@@ -43,6 +43,7 @@ set -u
 D=$FM_FAKE_DIR
 printf '%s\n' "$*" >> "$D/tmux.log"
 case "${1:-}" in
+  list-panes) printf '%%1\n%%1\n'; exit 0 ;;
   has-session|new-session|set-window-option) exit 0 ;;
   list-windows)
     [ ! -f "$D/windows" ] || cat "$D/windows"
@@ -69,6 +70,7 @@ case "${1:-}" in
   display-message)
     for a in "$@"; do
       case "$a" in
+        *pane_id*) printf '%%1\n'; exit 0 ;;
         *pane_current_path*)
           [ ! -f "$D/cwd" ] || cat "$D/cwd"
           printf '\n'
