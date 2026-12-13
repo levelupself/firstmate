@@ -2815,6 +2815,110 @@ test_busy_progress_park_review() {  # stable|ticking
   pass "a $shape busy pane with fresh tool progress reviews its declared wait once per interval"
 }
 
+# Marker identities must preserve punctuation across status, pane and heartbeat paths.
+test_marker_status_identity() {
+  local dir state out f sig
+  dir=$(make_case marker-status); state="$dir/state"
+  export FM_STATE_OVERRIDE="$state"
+  # shellcheck source=bin/fm-watch.sh
+  . "$WATCH"
+  printf 'done: ready\n' > "$state/a.b.status"
+  cp -p "$state/a.b.status" "$state/a_b.status"
+  sig=$(fm_wake_signal_sig "$state/a.b.status")
+  [ "$sig" = "$(fm_wake_signal_sig "$state/a_b.status")" ] || fail "status signatures differ"
+  # Old ambiguous evidence must trigger a conservative replay, not a migration.
+  printf '%s' "$sig" > "$state/.seen-a_b_status"
+  out=$(scan_signals)
+  for f in a.b a_b; do
+    assert_contains "$out" "$state/$f.status" "legacy marker hid $f status"
+  done
+  printf '%s' "$sig" > "$(fm_wake_signal_seen_path "$state" "$state/a.b.status")"
+  out=$(scan_signals)
+  assert_contains "$out" "$state/a_b.status" "one status marker hid its peer"
+  assert_not_contains "$out" "$state/a.b.status" "announced status replayed"
+  printf '%s' "$sig" > "$(fm_wake_signal_seen_path "$state" "$state/a_b.status")"
+  [ -z "$(scan_signals)" ] || fail "encoded evidence did not suppress the replay"
+  pass "status markers distinguish equal-size same-second dotted and underscored identities"
+}
+
+test_marker_heartbeat_identity() {
+  local dir state
+  dir=$(make_case marker-heartbeat); state="$dir/state"
+  export FM_STATE_OVERRIDE="$state"
+  # shellcheck source=bin/fm-watch.sh
+  . "$WATCH"
+  printf 'done: ready\n' > "$state/a.b.status"
+  cp -p "$state/a.b.status" "$state/a_b.status"
+  printf 'done: ready' > "$state/.hb-surfaced-a_b"
+  heartbeat_scan_finds_actionable || fail "legacy heartbeat marker hid both tasks"
+  mark_surfaced "$state/a.b.status"
+  heartbeat_scan_finds_actionable || fail "surfacing dotted task hid underscored peer"
+  mark_surfaced "$state/a_b.status"
+  heartbeat_scan_finds_actionable && fail "surfaced tasks replayed indefinitely"
+  pass "heartbeat markers surface each identity once despite identical status text"
+}
+
+test_marker_pane_stability_identity() {
+  local dir state fakebin out pid counts
+  dir=$(make_case marker-stability); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  capture-pane) printf '%s\n' "$*" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+  fm_write_meta "$state/a.b.meta" "window=sess:fm-a.b" "backend=tmux"
+  fm_write_meta "$state/a_b.meta" "window=sess:fm-a_b" "backend=tmux"
+  watch_bg "$state" "$fakebin" "$out" env \
+    FM_FAKE_CREW_STATE='state: working · source: run · active' FM_STALE_ESCALATE_SECS=999999 &
+  pid=$!
+  # Both static panes must accumulate their own consecutive observations.
+  counts=0
+  for _ in $(seq 1 150); do
+    counts=$(find "$state" -name '.count-*' -type f -exec cat {} \; | awk '$1 >= 2 { n++ } END { print n+0 }')
+    [ "$counts" -eq 2 ] && break
+    sleep 0.1
+  done
+  reap "$pid"
+  [ "$counts" -eq 2 ] || fail "distinct panes never accumulated independent stability counts (got $counts)"
+  pass "distinct panes accumulate independent stability counts"
+}
+
+test_marker_pause_cleanup_identity() {
+  local dir state peer count
+  dir=$(make_case marker-pause-cleanup); state="$dir/state"
+  export FM_STATE_OVERRIDE="$state"
+  # shellcheck source=bin/fm-watch.sh
+  . "$WATCH"
+  printf 'paused: external\n' > "$state/a.b.status"
+  cp -p "$state/a.b.status" "$state/a_b.status"
+  handle_paused_stale sess:fm-a.b a.b hash-dot
+  handle_paused_stale sess:fm-a_b a_b hash-under
+  count=$(find "$state" -name '.paused-*' -type f | wc -l | tr -d ' ')
+  [ "$count" -eq 2 ] || fail "pause evidence conflated distinct panes"
+  peer=$(find "$state" -name '.stale-*' -type f -exec grep -l '^hash-under$' {} \;)
+  [ -n "$peer" ] || fail "peer pause evidence absent"
+  clear_pause_tracking sess:fm-a.b
+  [ -f "$peer" ] || fail "pause cleanup erased peer evidence"
+  [ "$(cat "$peer")" = hash-under ] || fail "pause cleanup modified peer evidence"
+  pass "pause cleanup preserves the other pane's evidence"
+}
+
+# Optional function names select focused regressions without executing the full suite.
+if [ "$#" -gt 0 ]; then
+  marker_failed=0
+  for marker_test in "$@"; do
+    ("$marker_test") || marker_failed=1
+  done
+  exit "$marker_failed"
+fi
+(test_marker_status_identity) || exit 1
+(test_marker_heartbeat_identity) || exit 1
+(test_marker_pane_stability_identity) || exit 1
+(test_marker_pause_cleanup_identity) || exit 1
+
 # Run each independent counterexample even when another one fails.
 u09_failed=0
 (test_missing_scout_capture_reconciles_once) || u09_failed=1
