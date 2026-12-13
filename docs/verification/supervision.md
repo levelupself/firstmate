@@ -415,7 +415,11 @@ Harness identity is read from the executable path and `argv[0]` as well as the c
 The same suite ingests a keyed remote-secondmate parent reply through the real adapter, establishes the incremental OPEN DECISIONS cursor, interrupts supervision, and proves re-arm replays every unacknowledged queue row plus the still-open decision through the ordinary drain path.
 It also covers decision-only recovery, interrupted handling, handling-window generation reuse, non-fatal moved-generation acknowledgement with sequence-bounded consumption, and a persistent successor remaining live after recovery is acknowledged.
 
-The Claude product live path ran with Claude Code 2.1.219 on 2026-07-24:
+The Claude Stop-hook transport test ran with Claude Code 2.1.219 on 2026-07-24.
+It uses fixture arm and drain scripts, so it verifies vendor hook transport and session-lock ownership rather than singleton startup, beacon verification, durable queue acknowledgement, or watcher retirement.
+`tests/fm-claude-stop-autoarm.test.sh` separately exercises post-alarm verified startup and actionable one-shot retirement through the real arm, watcher, and drain in an isolated fixture home.
+The arm retires the old failure episode only for its current parent auto-arm owner after verifying a live watcher, before that one-shot watcher exits.
+The transport test command is:
 
 ```sh
 claude --version

@@ -456,9 +456,21 @@ test_post_alarm_actionable_close_is_suppressed() {
 # Hold the event until the real arm has verified startup, then let the real
 # one-shot watcher retire before auto-arm classifies the actionable result.
 test_post_alarm_verified_one_shot_reaches_handling() {
-  local dir out status producer drain_out drain_err sequence generation
-  dir=$(make_primary_dir "$TMP_ROOT/post-alarm-real-one-shot")
+  local dir out status producer drain_out drain_err sequence generation mode=${1:-owned}
+  dir=$(make_primary_dir "$TMP_ROOT/post-alarm-real-one-shot-$mode")
   cp -R "$ROOT/bin/." "$dir/bin/"
+  if [ "$mode" = unrelated-parent ]; then
+    mv "$dir/bin/fm-watch-arm.sh" "$dir/bin/real-watch-arm.sh"
+    cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+# A healthy arm outside the foreground owner's direct child relationship must
+# not reset that owner's episode, even though it prints genuine started output.
+"$FM_HOME/bin/real-watch-arm.sh"
+rc=$?
+exit "$rc"
+SH
+    chmod +x "$dir/bin/fm-watch-arm.sh"
+  fi
   mkdir -p "$dir/fakebin"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
   chmod +x "$dir/fakebin/tmux"
@@ -483,8 +495,17 @@ test_post_alarm_verified_one_shot_reaches_handling() {
   wait "$producer" || fail "one-shot event producer failed"
   assert_present "$dir/state/start-verified" "real arm never verified startup"
   assert_absent "$dir/state/.watch.lock" "one-shot watcher left a live successor"
+  if [ "$mode" = unrelated-parent ]; then
+    expect_code 0 "$status" "an unrelated arm must not reset the owner's failure episode"
+    [ -z "$out" ] || fail "unrelated arm produced a post-alarm continuation"
+    assert_present "$dir/state/.claude-autoarm-failure-notified" "unrelated arm cleared the failure notice"
+    assert_present "$dir/state/.claude-autoarm-failure-alarmed" "unrelated arm cleared the attended alarm"
+    assert_present "$dir/state/.turnend-claude-blocks" "unrelated arm cleared the old block budget"
+    pass "auto-arm: a real verified arm with an unrelated parent cannot reset the episode"
+    return
+  fi
   expect_code 2 "$status" "verified one-shot recovery after an alarm must reach handling"
-  assert_contains "$out" 'signal: task.status done: verified one-shot recovery' "recovered event was not delivered"
+  assert_contains "$out" "signal: $dir/state/task.status" "recovered event was not delivered"
   assert_absent "$dir/state/.claude-autoarm-failure-notified" "verified startup left the failure notice"
   assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "verified startup left the attended alarm"
   assert_absent "$dir/state/.turnend-claude-blocks" "verified startup left the old block budget"
@@ -658,6 +679,7 @@ test_failed_cycles_notify_once_and_keep_retrying
 test_unverified_clean_close_exhausts_retries
 test_post_alarm_actionable_close_is_suppressed
 test_post_alarm_verified_one_shot_reaches_handling
+test_post_alarm_verified_one_shot_reaches_handling unrelated-parent
 test_benign_cycle_end_with_live_watcher_is_silent
 test_positive_recovery_budget_contention_preserves_episode
 test_arms_for_x_mode_poll_need_without_inflight

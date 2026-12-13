@@ -6,7 +6,11 @@
 # session lock can run fm-session-start.sh first; session start reclaims the
 # dead owner; at least two tokenless auto-arm and rewake cycles then complete
 # with zero model-issued arm commands; and the cooperative guard consumes no
-# forced continuation while the hook's launch is healthy.
+# forced continuation while the arm fixture reports a healthy launch.
+# This proves vendor Stop-hook transport around fixture arm/drain scripts, not
+# singleton startup, beacon verification, durable queue acknowledgement, or
+# watcher retirement. The deterministic real-arm/drain recovery regression is
+# in tests/fm-claude-stop-autoarm.test.sh.
 # The project and FM_HOME are isolated; Claude keeps using its existing managed
 # authentication. No live fleet home, worktree, or session is touched.
 # Disposition: MANUAL-ONLY. This guards real Claude Code's credentialed Stop-hook

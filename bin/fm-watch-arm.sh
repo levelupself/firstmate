@@ -331,8 +331,23 @@ healthy_watcher() {
   HEALTHY_IDENTITY=$FM_WATCHER_HEALTHY_IDENTITY
 }
 
+# Only the foreground arm of the current auto-arm owner may retire its Claude
+# failure episode. The kernel parent relationship plus the home-scoped role
+# qualifies this proof; printed started/actionable lines carry no authority.
+# Do this while the watcher is verified live, before waiting for its one-shot
+# exit. Contention preserves the episode for a later positive recovery.
+reset_parent_autoarm_episode() {
+  local owner="$STATE/.claude-autoarm.lock" pid role
+  pid=$(cat "$owner/pid" 2>/dev/null || true)
+  [ "$pid" = "$PPID" ] || return 0
+  role=$(fm_lock_role "$owner" 2>/dev/null || true)
+  [ "$role" = autoarm ] && fm_pid_alive "$pid" || return 0
+  fm_failure_episode_reset "$STATE" || true
+}
+
 report_attached() {
   local age
+  reset_parent_autoarm_episode
   age=$(fm_path_age "$BEAT")
   echo "watcher: attached pid=$HEALTHY_PID (beacon ${age}s)"
 }
@@ -668,6 +683,7 @@ while :; do
     [ "$pushed" -gt "$limit" ] || deadline=$pushed
   fi
   if healthy_watcher; then
+    reset_parent_autoarm_episode
     if [ "$HEALTHY_PID" = "$child" ]; then
       cycle_refresh_lock_before
       if ! handling_generation=$(handling_successor_generation); then
