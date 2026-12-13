@@ -1217,7 +1217,11 @@ backlog_refresh_reminder() {
               done_args=("done" "$ID" --pr "$pr")
             elif [ "$task_state" = in_flight ] \
               && fm_pr_poll_artifacts_valid "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh"; then
-              show=$(gh-axi pr view "$pr" 2>/dev/null) || show=
+              show=
+              if fm_pr_url_parse "$pr" && [ "$FM_PR_PROVIDER" = github ]; then
+                show=$(gh-axi api "/repos/$FM_PR_OWNER/$FM_PR_REPO/pulls/$FM_PR_NUMBER" \
+                  --jq '{state: (if .merged then "merged" else .state end)}' 2>/dev/null) || show=
+              fi
               pr_state=$(printf '%s\n' "$show" | sed -n 's/^[[:space:]]*state: //p' | head -1)
               case "$pr_state" in
                 closed|CLOSED)
