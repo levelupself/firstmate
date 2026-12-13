@@ -35,7 +35,10 @@
 # identity-bound landing receipt or completed scout report authorize cleanup.
 # That evidence never overrides a failed current-worktree safety check.
 # A recorded PR with valid armed merge poll artifacts defers cleanup ahead of
-# either proof. Without qualifying proof, cleanup refuses; absence is never permission.
+# either proof unless backlog-integrity verifies a merged landing receipt for
+# the same task launch and recorded PR. That receipt only lifts the poll
+# deferral; the independent current-worktree and copy-binding checks still apply.
+# Without qualifying proof, cleanup refuses; absence is never permission.
 # docs/architecture.md owns the rationale for independence from retained rows.
 # Tracked paths marked skip-worktree or assume-unchanged are treated as dirty
 # because those index flags hide changes
@@ -1159,9 +1162,13 @@ backlog_refresh_reminder() {
       return 0
     fi
     if [ -n "$PR_URL" ] && fm_pr_poll_artifacts_valid "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh"; then
-      PRESERVE_PR_POLL=1
-      echo "error: task $ID has no backlog record and remains under its armed merge poll; cleanup deferred" >&2
-      return 1
+      evidence=$("$SCRIPT_DIR/fm-backlog-integrity.sh" landed-evidence "$ID" 2>/dev/null) || evidence=
+      if [ "$evidence" != merged-pr ] \
+        || [ "$(sed -n 's/^pr=//p' "$DATA/pr-merges/$ID.receipt" 2>/dev/null)" != "$PR_URL" ]; then
+        PRESERVE_PR_POLL=1
+        echo "error: task $ID has no backlog record and remains under its armed merge poll; cleanup deferred" >&2
+        return 1
+      fi
     fi
     evidence=
     if [ "$KIND" = ship ] && [ "$TEARDOWN_COPY_RECORDS_ONLY" != 1 ] && { [ -e "$WT" ] || [ -L "$WT" ]; }; then
