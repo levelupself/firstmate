@@ -39,6 +39,9 @@
 # the same task launch and recorded PR. That receipt only lifts the poll
 # deferral; the independent current-worktree and copy-binding checks still apply.
 # Without qualifying proof, cleanup refuses; absence is never permission.
+# An In flight row with an armed poll does not authorize cleanup when the PR
+# is confirmed closed without merging: teardown refuses and retains the task
+# records rather than reporting completion for a poll that cannot finish.
 # docs/architecture.md owns the rationale for independence from retained rows.
 # Tracked paths marked skip-worktree or assume-unchanged are treated as dirty
 # because those index flags hide changes
@@ -1148,7 +1151,7 @@ current_head_in_merged_pr() {
 }
 
 backlog_refresh_reminder() {
-  local pr report_path show task_state row_status evidence
+  local pr report_path show task_state row_status evidence pr_state
   local -a done_args
   [ "$KIND" = secondmate ] && return 0
   row_status=$("$SCRIPT_DIR/fm-backlog-integrity.sh" row-state "$ID") || return 1
@@ -1214,6 +1217,14 @@ backlog_refresh_reminder() {
               done_args=("done" "$ID" --pr "$pr")
             elif [ "$task_state" = in_flight ] \
               && fm_pr_poll_artifacts_valid "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh"; then
+              show=$(gh-axi pr view "$pr" 2>/dev/null) || show=
+              pr_state=$(printf '%s\n' "$show" | sed -n 's/^[[:space:]]*state: //p' | head -1)
+              case "$pr_state" in
+                closed|CLOSED)
+                  echo "error: task $ID PR is closed without merging; cleanup deferred with task records retained" >&2
+                  return 1
+                  ;;
+              esac
               PRESERVE_PR_POLL=1
               printf '%s\n' "Backlog: $ID remains In flight under its armed merge poll; the open PR was not recorded as Done."
               return 0
