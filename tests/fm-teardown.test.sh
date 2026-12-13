@@ -4171,6 +4171,92 @@ SH
   chmod +x "$case_dir/fakebin/gh-axi"
 }
 
+# A retained armed poll, a merged launch-bound receipt, and an absent backlog
+# row are independent facts: merging does not necessarily retire the poll.
+setup_pruned_armed_merged_task() {  # <case-dir>
+  local case_dir=$1
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/data"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$case_dir/data/backlog.md"
+  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
+    PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 https://github.com/example/repo/pull/7 >/dev/null \
+    || fail "could not arm the merged task's poll fixture"
+  mark_open_pr_task_merged "$case_dir"
+  add_gh_axi_verifying_merge_receipt "$case_dir"
+  add_compatible_tasks_axi "$case_dir"
+}
+
+assert_merged_task_poll_armed() {  # <case-dir>
+  ( . "$ROOT/bin/fm-pr-lib.sh" \
+      && fm_pr_poll_artifacts_valid "$1/state" task-x1 "$ROOT/bin/fm-pr-poll.sh" ) \
+    || fail "merged task fixture did not retain a valid armed poll"
+}
+
+test_pruned_armed_merged_receipt_retires_task() {
+  local case_dir placement rc artifact
+  for placement in present missing; do
+    case_dir=$(make_case "pruned-armed-merged-$placement")
+    setup_pruned_armed_merged_task "$case_dir"
+    [ "$placement" != missing ] || git -C "$case_dir/project" worktree remove "$case_dir/wt"
+    assert_merged_task_poll_armed "$case_dir"
+    rc=0
+    FM_FAKE_TASKS_SHOW_MISSING=1 run_teardown "$case_dir" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "merged receipt with $placement copy should retire its armed poll: $(cat "$case_dir/stderr")"
+    for artifact in meta launch-receipt check.sh pr-poll pr-poll-registration; do
+      assert_absent "$case_dir/state/task-x1.$artifact" "merged receipt left $artifact stranded"
+    done
+    assert_present "$case_dir/data/pr-merges/task-x1.receipt" "cleanup removed durable merge provenance"
+    pass "a pruned merged task with $placement copy retires its armed poll on a valid receipt"
+  done
+}
+
+test_pruned_armed_poll_rejects_unbound_merge_receipts() {
+  local case_dir invalid receipt rc artifact
+  for invalid in missing task launch pr prepared; do
+    case_dir=$(make_case "pruned-armed-receipt-$invalid")
+    setup_pruned_armed_merged_task "$case_dir"
+    receipt="$case_dir/data/pr-merges/task-x1.receipt"
+    case "$invalid" in
+      missing) rm "$receipt" ;;
+      task) sed 's/^task_id=.*/task_id=task-x2/' "$receipt" > "$receipt.tmp"; mv "$receipt.tmp" "$receipt" ;;
+      launch) sed 's/^spawned_at=.*/spawned_at=2026-09-16T19:00:00Z/' "$receipt" > "$receipt.tmp"; mv "$receipt.tmp" "$receipt" ;;
+      pr) sed 's@^pr=.*@pr=https://github.com/example/repo/pull/8@' "$receipt" > "$receipt.tmp"; mv "$receipt.tmp" "$receipt" ;;
+      prepared) sed 's/^phase=.*/phase=prepared/' "$receipt" > "$receipt.tmp"; mv "$receipt.tmp" "$receipt" ;;
+    esac
+    assert_merged_task_poll_armed "$case_dir"
+    rc=0
+    FM_FAKE_TASKS_SHOW_MISSING=1 run_teardown "$case_dir" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    [ "$rc" -ne 0 ] || fail "$invalid merge receipt retired an armed poll"
+    assert_grep 'remains under its armed merge poll' "$case_dir/stderr" "$invalid receipt did not preserve merge deferral"
+    for artifact in meta check.sh pr-poll pr-poll-registration; do
+      assert_present "$case_dir/state/task-x1.$artifact" "$invalid receipt removed $artifact"
+    done
+    assert_present "$case_dir/wt/.git" "$invalid receipt removed the copy"
+    pass "an armed poll still defers cleanup with a $invalid merge receipt"
+  done
+}
+
+test_pruned_armed_merged_receipt_refuses_new_pushed_work() {
+  local case_dir rc=0 head_before
+  case_dir=$(make_case pruned-armed-merged-new-work)
+  setup_pruned_armed_merged_task "$case_dir"
+  wt_commit_file "$case_dir" pending.txt "additional unmerged work"
+  git -C "$case_dir/wt" push -q origin HEAD:refs/heads/fm/task-x1
+  git -C "$case_dir/project" fetch -q origin fm/task-x1
+  head_before=$(git -C "$case_dir/wt" rev-parse HEAD)
+  assert_merged_task_poll_armed "$case_dir"
+  FM_FAKE_TASKS_SHOW_MISSING=1 run_teardown "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "merged receipt discarded new pushed work under an armed poll"
+  [ "$(git -C "$case_dir/wt" rev-parse HEAD)" = "$head_before" ] \
+    || fail "merged receipt changed new pushed work"
+  assert_present "$case_dir/state/task-x1.meta" "merged receipt removed the unlanded task"
+  assert_merged_task_poll_armed "$case_dir"
+  pass "a merged receipt with an armed poll cannot discard subsequently pushed unlanded work"
+}
+
 test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy() {
   local case_dir rc head_before meta_before
   case_dir=$(make_case reheld-copy-pruned-row)
@@ -4189,9 +4275,8 @@ test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy() {
   : > "$case_dir/tmux.log"
   mark_open_pr_task_merged "$case_dir"
   add_gh_axi_verifying_merge_receipt "$case_dir"
-  # Retention pruned task-x1's backlog row and its poll artifacts no longer
-  # validate, so the absent-row path must decide on durable evidence.
-  rm "$case_dir/state/task-x1.check.sh"
+  # Retention pruned task-x1's backlog row, but its poll is still armed.
+  assert_merged_task_poll_armed "$case_dir"
 
   rc=0
   FM_FAKE_TASKS_SHOW_MISSING=1 \
@@ -4830,6 +4915,17 @@ test_lease_record_with_a_malformed_recorded_lease_refuses_and_returns_nothing() 
 
 
 # Focused red-first entry point; the ordinary suite below runs these too.
+if [ "${1:-}" = --merged-receipt ]; then
+  case "${2:-}" in
+    retire) test_pruned_armed_merged_receipt_retires_task ;;
+    invalid) test_pruned_armed_poll_rejects_unbound_merge_receipts ;;
+    unlanded) test_pruned_armed_merged_receipt_refuses_new_pushed_work ;;
+    reheld) test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy ;;
+    *) fail "expected --merged-receipt retire|invalid|unlanded|reheld" ;;
+  esac
+  exit $?
+fi
+
 if [ "${1:-}" = --work-safety ]; then
   case "${2:-}" in
     edit|commit) test_shutdown_writer_refuses "$2" ;;
@@ -4865,6 +4961,9 @@ test_teardown_preserves_open_pr_poll_when_compatible
 test_teardown_without_backlog_reports_and_proceeds
 test_teardown_refuses_when_backlog_row_is_missing
 test_pruned_backlog_record_with_landed_work_is_torn_down
+test_pruned_armed_merged_receipt_retires_task
+test_pruned_armed_poll_rejects_unbound_merge_receipts
+test_pruned_armed_merged_receipt_refuses_new_pushed_work
 test_pruned_backlog_record_with_unlanded_work_still_refuses
 test_pruned_backlog_record_with_pushed_open_pr_preserves_poll
 test_pruned_backlog_record_with_stale_receipt_refuses_pushed_work
