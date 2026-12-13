@@ -18,23 +18,27 @@ TMP_ROOT=$(fm_test_tmproot fm-wake-tests)
 
 
 test_concurrent_append_and_drain() {
-  local dir state out1 out2 pids i pid count unique malformed sequence generation
+  local dir state out1 out2 pids i pid count unique malformed sequence generation failed=0
   dir=$(make_case concurrent)
   state="$dir/state"
   out1="$dir/drain-one.out"
   out2="$dir/drain-two.out"
   pids=
   i=1
+  # This losslessness stress case queues forty writers deliberately; allow the
+  # batch to clear without turning the production coordination budget into a
+  # scheduler-speed assertion. Bounded-wait behavior has its own focused tests.
   while [ "$i" -le 40 ]; do
-    append_wake "$state" signal "status-$i" "signal: $state/status-$i.status" &
+    FM_WAKE_LOCK_TIMEOUT=60 append_wake "$state" signal "status-$i" "signal: $state/status-$i.status" &
     pids="$pids $!"
     i=$((i + 1))
   done
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out1" &
+  FM_WAKE_LOCK_TIMEOUT=60 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out1" &
   pids="$pids $!"
   for pid in $pids; do
-    wait "$pid" || fail "concurrent append/drain subprocess failed"
+    wait "$pid" || failed=1
   done
+  [ "$failed" -eq 0 ] || fail "concurrent append/drain subprocess failed"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out2" 2> "$dir/drain-two.err" || fail "final drain failed"
   count=$(awk -F '\t' 'NF == 5 { count++ } END { print count + 0 }' "$out2")
   [ "$count" -eq 40 ] || fail "expected final replay of 40 durable records, got $count"
