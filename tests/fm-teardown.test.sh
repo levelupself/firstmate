@@ -4257,6 +4257,55 @@ test_pruned_armed_merged_receipt_refuses_new_pushed_work() {
   pass "a merged receipt with an armed poll cannot discard subsequently pushed unlanded work"
 }
 
+test_closed_pr_with_reheld_copy_refuses_incomplete_retirement() {
+  local case_dir rc=0 head_before meta_before artifact
+  case_dir=$(make_case closed-pr-reheld-copy)
+  write_meta "$case_dir" no-mistakes ship
+  add_pool_like_treehouse "$case_dir"
+  add_logging_tmux "$case_dir"
+  seed_allocation_acquire "$case_dir"
+  # The content landed independently, without merging this task's PR.
+  wt_commit_file "$case_dir" delivered.txt "independently landed work"
+  land_on_origin_main "$case_dir" delivered.txt "independently landed work"
+  git -C "$case_dir/project" fetch -q origin main
+  printf '%s\n' 'schema=fm-task-launch.v1' 'task_id=task-x1' \
+    'spawned_at=2026-09-17T19:00:00Z' > "$case_dir/state/task-x1.launch-receipt"
+  early_teardown_open_pr_task "$case_dir"
+  release_copy_to_second_task "$case_dir"
+  wt_commit_file "$case_dir" pending.txt "task-x2 unlanded work"
+  head_before=$(git -C "$case_dir/wt" rev-parse HEAD)
+  meta_before=$(cat "$case_dir/state/task-x2.meta")
+  : > "$case_dir/treehouse.log"
+  : > "$case_dir/tmux.log"
+  cat > "$case_dir/fakebin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "pr view") printf '%s\n' 'pull_request:' '  number: 7' '  state: closed'; exit 0 ;;
+esac
+exit 1
+SH
+  assert_merged_task_poll_armed "$case_dir"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  cat "$case_dir/stdout" "$case_dir/stderr" > "$case_dir/output"
+  if ! kill -0 "$SECOND_TASK_PID" 2>/dev/null; then
+    fail "closed PR cleanup killed the other task's worker"
+  fi
+  kill -KILL "$SECOND_TASK_PID" 2>/dev/null || true
+  [ "$(git -C "$case_dir/wt" rev-parse HEAD)" = "$head_before" ] \
+    || fail "closed PR cleanup changed the other task's HEAD"
+  [ "$(cat "$case_dir/state/task-x2.meta")" = "$meta_before" ] \
+    || fail "closed PR cleanup changed the other task's record"
+  assert_no_grep 'return' "$case_dir/treehouse.log" "closed PR cleanup returned the other task's copy"
+  assert_tmux_kills_only_own_window "$case_dir" closed-pr-reheld-copy
+  [ "$rc" -ne 0 ] || fail "closed PR cleanup reported success while retaining task records: $(cat "$case_dir/output")"
+  assert_no_grep 'teardown task-x1 complete' "$case_dir/output" "closed PR cleanup falsely reported completion"
+  assert_grep 'closed without merging' "$case_dir/stderr" "closed PR cleanup did not explain why retirement refused"
+  for artifact in meta check.sh launch-receipt pr-poll pr-poll-registration; do
+    assert_present "$case_dir/state/task-x1.$artifact" "closed PR refusal removed $artifact"
+  done
+  pass "a closed PR with independently landed content and a reheld copy refuses incomplete retirement honestly"
+}
+
 test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy() {
   local case_dir rc head_before meta_before
   case_dir=$(make_case reheld-copy-pruned-row)
@@ -4921,7 +4970,8 @@ if [ "${1:-}" = --merged-receipt ]; then
     invalid) test_pruned_armed_poll_rejects_unbound_merge_receipts ;;
     unlanded) test_pruned_armed_merged_receipt_refuses_new_pushed_work ;;
     reheld) test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy ;;
-    *) fail "expected --merged-receipt retire|invalid|unlanded|reheld" ;;
+    closed) test_closed_pr_with_reheld_copy_refuses_incomplete_retirement ;;
+    *) fail "expected --merged-receipt retire|invalid|unlanded|reheld|closed" ;;
   esac
   exit $?
 fi
@@ -4964,6 +5014,7 @@ test_pruned_backlog_record_with_landed_work_is_torn_down
 test_pruned_armed_merged_receipt_retires_task
 test_pruned_armed_poll_rejects_unbound_merge_receipts
 test_pruned_armed_merged_receipt_refuses_new_pushed_work
+test_closed_pr_with_reheld_copy_refuses_incomplete_retirement
 test_pruned_backlog_record_with_unlanded_work_still_refuses
 test_pruned_backlog_record_with_pushed_open_pr_preserves_poll
 test_pruned_backlog_record_with_stale_receipt_refuses_pushed_work
