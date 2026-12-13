@@ -1155,6 +1155,7 @@ EOF
       check_candidate=$c
     done
     rejected_checks=
+    # shellcheck disable=SC2066 # Single-attempt loop lets rejection skip execution but still advance the sweep.
     for c in "$check_candidate"; do
       [ -n "$c" ] || continue
       is_pr_poll=0
