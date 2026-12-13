@@ -2404,9 +2404,8 @@ task_set_lock_path() {  # <state-dir>
   ( . "$ROOT/bin/fm-wake-lib.sh"; fm_task_set_lock_path "$state" )
 }
 
-# The holder must stay ALIVE: fm_lock_try_acquire reclaims a lock whose owning
-# pid is gone, so a lock taken in a subshell that then exits would be stolen and
-# the contention under test would never happen.
+# Keep the recorded shell owner alive until explicit cleanup.
+# A final sleep can replace its process image and invalidate its identity.
 hold_task_set_lock() {  # <state-dir> -> echoes "<holder-pid> <lock-path>"
   local state=$1 lock holder i=0
   lock=$(task_set_lock_path "$state") || return 1
@@ -2419,7 +2418,7 @@ hold_task_set_lock() {  # <state-dir> -> echoes "<holder-pid> <lock-path>"
     # shellcheck source=/dev/null
     . "$ROOT/bin/fm-wake-lib.sh"
     fm_lock_try_acquire "$lock" || exit 1
-    sleep 30
+    while :; do sleep 1; done
   ) >/dev/null 2>&1 &
   holder=$!
   while [ ! -e "$lock" ] && [ "$i" -lt 100 ]; do
@@ -2977,7 +2976,7 @@ test_normal_teardown_refuses_unpublished_child() {
   (
     . "$ROOT/bin/fm-wake-lib.sh"
     fm_lock_try_acquire "$publish_lock" || exit 1
-    sleep 30
+    while :; do sleep 1; done
   ) >/dev/null 2>&1 &
   holder=$!
   while [ ! -e "$publish_lock" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done

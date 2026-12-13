@@ -1102,14 +1102,34 @@ pe "$HL" reconcile >/dev/null
 wait_for "$FM_PROCEVENT_CLAIM_ROOT/identity-src.claim" || fail "identity fixture runner did not claim its source"
 identity_pid=$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/identity-src.claim")
 IDENTITY_FAKEBIN=$(fm_fakebin "$TMP_ROOT/identity-tools")
+IDENTITY_REAL_PS=$(command -v ps)
 cat > "$IDENTITY_FAKEBIN/ps" <<'SH'
 #!/usr/bin/env bash
-exit 1
+for arg in "$@"; do
+  [ "$arg" != "$FM_TEST_UNKNOWN_IDENTITY_PID" ] || exit 1
+done
+exec "$FM_TEST_IDENTITY_REAL_PS" "$@"
 SH
 chmod +x "$IDENTITY_FAKEBIN/ps"
+
+pe_with_unknown_runner_identity() {  # <home> <runner-pid> <command...>
+  local identity_home=$1 target_pid=$2 proc_fixture
+  shift 2
+  proc_fixture=$(mktemp -d "$TMP_ROOT/identity-proc.XXXXXX") || return 1
+  # Preserve the caller's real identity while hiding only the runner's /proc
+  # entry. Hosts without /proc keep their normal ps fallback for the caller.
+  PATH="$IDENTITY_FAKEBIN:$PATH" FM_PROC_ROOT_OVERRIDE="$proc_fixture" \
+    FM_TEST_UNKNOWN_IDENTITY_PID="$target_pid" FM_TEST_IDENTITY_REAL_PS="$IDENTITY_REAL_PS" \
+    FM_HOME="$identity_home" bash -c '
+      if [ -r "/proc/$$/stat" ]; then
+        ln -s "/proc/$$" "$FM_PROC_ROOT_OVERRIDE/$$" || exit 1
+      fi
+      exec "$@"
+    ' _ "$ROOT/bin/fm-procevent.sh" "$@"
+}
+
 identity_status=0
-identity_out=$(PATH="$IDENTITY_FAKEBIN:$PATH" FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-proc" \
-  pe "$HL" retire identity-src 2>&1) || identity_status=$?
+identity_out=$(pe_with_unknown_runner_identity "$HL" "$identity_pid" retire identity-src 2>&1) || identity_status=$?
 [ "$identity_status" -ne 0 ] || fail "retirement succeeded despite uncertain live identity"
 assert_contains "$identity_out" "source remains registered" "uncertain retirement reports preserved state"
 kill -0 "$identity_pid" 2>/dev/null || fail "uncertain retirement signaled the runner"
@@ -1167,8 +1187,7 @@ pe "$HU" reconcile >/dev/null
 wait_for "$FM_PROCEVENT_CLAIM_ROOT/sweep-uncertain.claim" || fail "uncertain sweep fixture did not start"
 sweep_uncertain_pid=$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/sweep-uncertain.claim")
 sweep_status=0
-sweep_out=$(PATH="$IDENTITY_FAKEBIN:$PATH" FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-sweep-proc" \
-  pe "$HU" sweep-home 2>&1) || sweep_status=$?
+sweep_out=$(pe_with_unknown_runner_identity "$HU" "$sweep_uncertain_pid" sweep-home 2>&1) || sweep_status=$?
 [ "$sweep_status" -ne 0 ] || fail "home sweep succeeded with an uncertain runner identity"
 assert_contains "$sweep_out" "home sweep preflight failed" "uncertain home sweep reports a retryable refusal"
 kill -0 "$sweep_uncertain_pid" 2>/dev/null || fail "uncertain home sweep signaled the runner"
