@@ -263,6 +263,46 @@ SH
   pass "zero-interval checks preserve status delivery and bound per-loop check execution"
 }
 
+# Quiet attempts must progress without requiring an actionable wake, and a
+# completed sweep must retain the existing shared cadence on the next restart.
+test_quiet_checks_complete_the_sweep_and_keep_cadence() {
+  local dir state fakebin id out err
+  dir=$(make_case quiet-check-cadence)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  for id in a z; do
+    cat > "$state/$id.check.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' '$id' >> '$dir/executed'
+[ '$id' != z ] || printf '%s\\n' 'independent condition'
+SH
+    chmod 0700 "$state/$id.check.sh"
+    FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" "$id" >/dev/null \
+      || fail "could not register quiet-sweep $id"
+  done
+  out="$dir/watch.out"
+  err="$dir/drain.err"
+  PATH="$fakebin:$PATH" FM_BACKEND=tmux FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=60 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=300 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" &
+  wait_for_exit "$!" 100 || fail "quiet check did not promptly progress to Z"
+  [ "$(cat "$dir/executed")" = "$(printf 'a\nz')" ] \
+    || fail "quiet sweep did not execute each check once in order"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$err" \
+    || fail "quiet sweep could not drain"
+  ack_drain_err "$state" "$err" || fail "quiet sweep could not acknowledge"
+  printf 'done: cadence control\n' > "$state/task.status"
+  PATH="$fakebin:$PATH" FM_BACKEND=tmux FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=0.01 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=300 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" &
+  wait_for_exit "$!" 100 || fail "status after completed sweep did not deliver"
+  grep -F "signal: $state/task.status" "$out" >/dev/null \
+    || fail "completed sweep prevented status delivery"
+  [ "$(wc -l < "$dir/executed")" -eq 2 ] \
+    || fail "completed sweep reran before its existing cadence elapsed"
+  pass "quiet checks finish promptly and completed sweeps preserve shared cadence"
+}
+
 test_atomic_double_drain() {
   local dir state out1 out2 count1 count2 sequence generation leftover
   dir=$(make_case double-drain)
@@ -1045,7 +1085,8 @@ test_historical_annotation_skips_announced_status() {
 check_regressions_failed=0
 for check_test in \
   test_due_checks_are_fair_across_acknowledged_cycles \
-  test_zero_interval_check_preserves_status_delivery
+  test_zero_interval_check_preserves_status_delivery \
+  test_quiet_checks_complete_the_sweep_and_keep_cadence
 do
   ("$check_test") || check_regressions_failed=1
 done
