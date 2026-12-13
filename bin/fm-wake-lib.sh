@@ -16,6 +16,8 @@ _FM_UNAME=$(uname 2>/dev/null || echo unknown)
 mkdir -p "$STATE"
 # shellcheck source=bin/fm-process-lib.sh
 . "$FM_WAKE_LIB_DIR/fm-process-lib.sh"
+# shellcheck source=bin/fm-supervision-marker-lib.sh
+. "$FM_WAKE_LIB_DIR/fm-supervision-marker-lib.sh"
 
 fm_current_pid() {
   printf '%s\n' "${BASHPID:-$$}"
@@ -1168,7 +1170,7 @@ fm_wake_signal_sig() {  # <file> -> "size:mtime"
 }
 
 fm_wake_signal_seen_path() {  # <state> <file>
-  printf '%s/.seen-%s' "$1" "$(basename "$2" | tr '.' '_')"
+  printf '%s/.seen-%s' "$1" "$(fm_supervision_marker_key "$(basename "$2")")"
 }
 
 # 0 when <file>'s current signature exactly matches its recorded seen marker,

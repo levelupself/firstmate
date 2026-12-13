@@ -268,7 +268,7 @@ test_rearm_resurfaces_durable_queue_and_remote_open_decision() {
   ack_wakes "$state" || fail "baseline handling acknowledgement failed"
   grep -F 'remote secondmate is held for captain sign-off' "$dir/baseline-drain.out" >/dev/null \
     || fail "baseline fold did not expose the remote decision"
-  printf '%s' "$(status_signature "$state/ios.status")" > "$state/.seen-ios_status"
+  printf '%s' "$(status_signature "$state/ios.status")" > "$state/.seen-$(fm_supervision_marker_key "ios.status")"
 
   # A real watcher is then interrupted before the next two durable updates.
   # This is the accepted blocking-tool shape: no watcher runs during the gap.

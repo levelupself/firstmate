@@ -137,7 +137,7 @@ seen_sig() {
 # test. Call again after any further touch/set_mtime on the same file.
 prime_turnend_seen() {  # <file>
   local f=$1 base
-  base=$(basename "$f" | tr '.' '_')
+  base=$(fm_supervision_marker_key "$(basename "$f")")
   printf '%s' "$(seen_sig "$f")" > "$(dirname "$f")/.seen-$base"
 }
 
@@ -471,7 +471,7 @@ test_provably_working_signal_absorbed() {
   fi
   [ ! -s "$out" ] || fail "provably-working signal printed a wake reason: $(cat "$out")"
   [ ! -s "$state/.wake-queue" ] || fail "provably-working signal enqueued a durable wake record"
-  [ -s "$state/.seen-task_status" ] || fail "provably-working signal did not advance its .seen-* suppressor"
+  [ -s "$state/.seen-$(fm_supervision_marker_key "task.status")" ] || fail "provably-working signal did not advance its .seen-* suppressor"
   [ -e "$state/.last-watcher-beat" ] || fail "watcher beacon was not touched while absorbing"
   reap "$pid"
   pass "a no-verb signal whose crew is provably working is absorbed (no exit, no queue, suppressor advanced, beacon present)"
@@ -533,7 +533,7 @@ test_working_note_not_working_surfaced() {
   grep -F "signal: $status_file" "$out" >/dev/null || fail "watcher did not print the surfaced working: signal"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the surfaced working: note failed"
   grep "$(printf '\tsignal\t')" "$drain_out" | grep -F "$status_file" >/dev/null || fail "surfaced working: note was not queued"
-  [ -s "$state/.seen-task_status" ] || fail "surfaced working: note did not advance its .seen-* suppressor"
+  [ -s "$state/.seen-$(fm_supervision_marker_key "task.status")" ] || fail "surfaced working: note did not advance its .seen-* suppressor"
   pass "a no-verb working: note whose crew is idle with no running pipeline is surfaced"
 }
 
@@ -602,7 +602,7 @@ test_actionable_signal_surfaced() {
   grep -F "signal: $status_file" "$out" >/dev/null || fail "watcher did not print the actionable signal reason"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the actionable signal failed"
   grep "$(printf '\tsignal\t')" "$drain_out" | grep -F "$status_file" >/dev/null || fail "actionable signal was not queued"
-  [ -s "$state/.hb-surfaced-task" ] || fail "actionable signal did not record the surfaced marker"
+  [ -s "$state/.hb-surfaced-$(fm_supervision_marker_key "task")" ] || fail "actionable signal did not record the surfaced marker"
   pass "captain-relevant signal is surfaced (queue + exit) and marked surfaced"
 }
 
@@ -614,8 +614,8 @@ test_terminal_stale_surfaced() {
   printf 'finished, awaiting review' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/done.meta"
   printf 'done: PR https://example.test/pr/3\n' > "$state/done.status"
-  sig=$(seen_sig "$state/done.status"); printf '%s' "$sig" > "$state/.seen-done_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/done.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "done.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "finished, awaiting review")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -650,8 +650,8 @@ test_stale_terminal_status_overridden_by_active_run() {
   # this line never gets superseded by a newer status-log entry while the
   # pipeline itself runs.
   printf 'done: implementation complete, ready to validate\n' > "$state/validating.status"
-  sig=$(seen_sig "$state/validating.status"); printf '%s' "$sig" > "$state/.seen-validating_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/validating.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "validating.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "no-mistakes axi run: validating...")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -670,7 +670,7 @@ test_stale_terminal_status_overridden_by_active_run() {
   [ ! -s "$state/.wake-queue" ] || fail "the overridden stale terminal status enqueued a wake during absorb"
   [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$pane_hash" ] || fail "stale suppressor not advanced on absorb"
   [ -s "$state/.stale-since-$key" ] || fail "stale-since escalation timer was not recorded on absorb"
-  [ ! -e "$state/.hb-surfaced-validating" ] || fail "an absorbed wake must not mark the status line as surfaced"
+  [ ! -e "$state/.hb-surfaced-$(fm_supervision_marker_key "validating")" ] || fail "an absorbed wake must not mark the status line as surfaced"
   reap "$pid"
   ack_stopped_cycle "$state" || fail "could not acknowledge the intentional phase-A watcher stop"
 
@@ -704,8 +704,8 @@ test_nonterminal_stale_provably_working_absorbed_then_escalated() {
   # Non-terminal status, and prime .seen-* so the signal scan does not pre-empt
   # the stale path.
   printf 'working: still compiling\n' > "$state/quiet.status"
-  sig=$(seen_sig "$state/quiet.status"); printf '%s' "$sig" > "$state/.seen-quiet_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/quiet.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "quiet.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle building output")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -760,8 +760,8 @@ test_nonterminal_stale_not_working_surfaced() {
   # Non-terminal status (the crew never wrote a captain-relevant verb), .seen-*
   # primed so the signal scan does not pre-empt the stale path.
   printf 'working: implementing\n' > "$state/stopped.status"
-  sig=$(seen_sig "$state/stopped.status"); printf '%s' "$sig" > "$state/.seen-stopped_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/stopped.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "stopped.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle prompt, finished")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -802,8 +802,8 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   # A DECLARED pause (not captain-relevant), .seen-* primed so the signal scan does
   # not pre-empt the stale path.
   printf 'paused: holding for the upstream tool release\n' > "$statusf"
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-held_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "held.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle, holding for upstream")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -834,7 +834,7 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   back=$(( $(date +%s) - 500 ))
   if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
   else touch -m -d "@$back" "$statusf"; fi
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-held_status"
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "held.status")"
   : > "$out"
   printf 'idle, holding for upstream (token 2)' > "$capture_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
@@ -871,8 +871,8 @@ test_declared_pause_is_bounded_whether_or_not_the_agent_exited() {
   back=$(( $(date +%s) - 500 ))
   if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
   else touch -m -d "@$back" "$statusf"; fi
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-held_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "held.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle bare shell after agent exit")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -903,8 +903,8 @@ test_declared_pause_is_bounded_whether_or_not_the_agent_exited() {
   back=$(( $(date +%s) - 500 ))
   if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
   else touch -m -d "@$back" "$statusf"; fi
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-held_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "held.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle bare shell after captain-held transfer")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -923,8 +923,8 @@ test_declared_pause_is_bounded_whether_or_not_the_agent_exited() {
   printf 'idle external-decision gate\n' > "$capture_file"
   printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/gate.meta"
   printf 'paused: waiting at an active external-decision gate\n' > "$statusf"
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-gate_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "gate.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle external-decision gate")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -987,7 +987,7 @@ test_parked_codex_open_turn_from_dead_process_never_wedge_escalates() {
   dir=$(make_case parked-codex-dead-turn); state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"; statusf="$state/parked.status"
   window="test:fm-parked"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
 
   # The real helper reads a git worktree, a no-mistakes run lookup, and the
   # tmux pane; serve the last two from fakes that describe an agent-free pane.
@@ -1030,7 +1030,7 @@ SH
   } > "$day/rollout-2026-09-10T23-04-22-s-parked.jsonl"
   printf 'sessions_root=%s\nworkspace_root=%s\n' "$sessions" "$dir/wt" > "$state/parked.codex-session"
   printf 'paused: parked by firstmate after the 2026-09-11 host reboot; no agent is running\n' > "$statusf"
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-parked_status"
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "parked.status")"
   pane_hash=$(hash_text "idle bare shell after the host reboot")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1070,8 +1070,8 @@ test_live_captain_held_park_stays_quiet_across_cycles() {
   window="test:fm-parked"
   printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/parked.meta"
   printf 'needs-decision: pick a release route\ncaptain-held [key=route]: parked at the release-route decision\n' > "$statusf"
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-parked_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "parked.status")"
+  key=$(fm_supervision_marker_key "$window")
 
   # Four consecutive cycles, each with a different idle footer, so every one of
   # them reaches the stale path as a first sighting - the exact shape that made
@@ -1119,8 +1119,8 @@ test_live_captain_held_park_resurfaces_on_the_long_cadence() {
   printf 'captain-held [key=route]: parked at the release-route decision\n' > "$statusf"
   back=$(( $(date +%s) - 500 ))
   set_mtime "$back" "$statusf"
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-parked_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "parked.status")"
+  key=$(fm_supervision_marker_key "$window")
   printf '%s' "$(hash_text "$text")" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
 
@@ -1173,8 +1173,8 @@ test_secondmate_paused_resurfaces_in_normal_mode() {
   back=$(( $(date +%s) - 500 ))
   if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
   else touch -m -d "@$back" "$statusf"; fi
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-secondmate-held_status"
-  key=$(printf '%s' "$window" | tr '.:/' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "secondmate-held.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle awaiting external")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1199,8 +1199,8 @@ test_secondmate_nonpaused_stale_remains_suppressed() {
   printf 'idle while the parent supervises\n' > "$capture_file"
   printf 'window=%s\nkind=secondmate\n' "$window" > "$state/secondmate-working.meta"
   printf 'working: the parent supervises this secondmate\n' > "$statusf"
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-secondmate-working_status"
-  key=$(printf '%s' "$window" | tr '.:/' '___')
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "secondmate-working.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle while the parent supervises")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1221,10 +1221,8 @@ test_secondmate_unpause_clears_pause_tracking() {
   out="$dir/watch.out"; statusf="$state/secondmate-resumed.status"; window="test:fm-secondmate-resumed"
   printf 'window=%s\nkind=secondmate\n' "$window" > "$state/secondmate-resumed.meta"
   printf 'working: upstream landed\n' > "$statusf"
-  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-secondmate-resumed_status"
-  key=${window//:/_}
-  key=${key//\//_}
-  key=${key//./_}
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-$(fm_supervision_marker_key "secondmate-resumed.status")"
+  key=$(fm_supervision_marker_key "$window")
   : > "$state/.paused-$key"
   : > "$state/.paused-rechecked-$key"
   : > "$state/.paused-resurfaced-$key"
@@ -1248,8 +1246,8 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
   printf 'idle awaiting external\n' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/transition.meta"
   printf 'paused: awaiting the upstream release\n' > "$state/transition.status"
-  sig=$(seen_sig "$state/transition.status"); printf '%s' "$sig" > "$state/.seen-transition_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/transition.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "transition.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle awaiting external")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '%s' "$pane_hash" > "$state/.stale-$key"
@@ -1276,7 +1274,7 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
   ack_stopped_cycle "$state" || fail "could not acknowledge the intentional entered-pause watcher stop"
 
   printf 'working: upstream landed, resuming\n' > "$state/transition.status"
-  sig=$(seen_sig "$state/transition.status"); printf '%s' "$sig" > "$state/.seen-transition_status"
+  sig=$(seen_sig "$state/transition.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "transition.status")"
   FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
   : > "$out"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
@@ -1305,8 +1303,8 @@ test_nonterminal_paused_rechecks_authoritative_state() {
   printf 'idle awaiting external\n' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/pause-recheck.meta"
   printf 'paused: awaiting the upstream release\n' > "$state/pause-recheck.status"
-  sig=$(seen_sig "$state/pause-recheck.status"); printf '%s' "$sig" > "$state/.seen-pause-recheck_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/pause-recheck.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "pause-recheck.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle awaiting external")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '%s' "$pane_hash" > "$state/.stale-$key"
@@ -1335,8 +1333,8 @@ test_paused_authoritative_working_preserves_wedge_timer() {
   printf 'idle awaiting external\n' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/paused-working.meta"
   printf 'paused: awaiting the upstream release\n' > "$state/paused-working.status"
-  sig=$(seen_sig "$state/paused-working.status"); printf '%s' "$sig" > "$state/.seen-paused-working_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/paused-working.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "paused-working.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle awaiting external")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '%s' "$pane_hash" > "$state/.stale-$key"
@@ -1388,8 +1386,8 @@ test_wedge_escalation_marks_demand_deep_inspection_after_threshold() {
   printf 'idle building output' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/wedged.meta"
   printf 'working: still monitoring ci\n' > "$state/wedged.status"
-  sig=$(seen_sig "$state/wedged.status"); printf '%s' "$sig" > "$state/.seen-wedged_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/wedged.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "wedged.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle building output")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1443,8 +1441,8 @@ test_wedge_escalation_resets_when_pane_becomes_active() {
   printf 'idle building output' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/wedged-reset.meta"
   printf 'working: still monitoring ci\n' > "$state/wedged-reset.status"
-  sig=$(seen_sig "$state/wedged-reset.status"); printf '%s' "$sig" > "$state/.seen-wedged-reset_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/wedged-reset.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "wedged-reset.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle building output")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1487,8 +1485,8 @@ test_busy_pane_below_turn_age_bound_is_absorbed() {
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/busy-fresh.meta"
   record_pi_busy "$state" busy-fresh
   printf 'working: setup complete\n' > "$state/busy-fresh.status"
-  sig=$(seen_sig "$state/busy-fresh.status"); printf '%s' "$sig" > "$state/.seen-busy-fresh_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/busy-fresh.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "busy-fresh.status")"
+  key=$(fm_supervision_marker_key "$window")
   touch "$state/busy-fresh.turn-ended"
   prime_turnend_seen "$state/busy-fresh.turn-ended"
 
@@ -1513,8 +1511,8 @@ test_busy_pane_stable_hash_escalates_past_turn_age_bound() {
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/busy-stable.meta"
   record_pi_busy "$state" busy-stable
   printf 'working: setup complete\n' > "$state/busy-stable.status"
-  sig=$(seen_sig "$state/busy-stable.status"); printf '%s' "$sig" > "$state/.seen-busy-stable_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/busy-stable.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "busy-stable.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "Working...")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1558,8 +1556,8 @@ test_busy_pane_changing_hash_escalates_past_turn_age_bound() {
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/busy-ticking.meta"
   record_pi_busy "$state" busy-ticking
   printf 'working: setup complete\n' > "$state/busy-ticking.status"
-  sig=$(seen_sig "$state/busy-ticking.status"); printf '%s' "$sig" > "$state/.seen-busy-ticking_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/busy-ticking.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "busy-ticking.status")"
+  key=$(fm_supervision_marker_key "$window")
   touch -t 200001010000 "$state/busy-ticking.meta"
   # No pre-seeded .hash-<key>: with a real ticking elapsed footer, every poll
   # lands here (h != prev) - the reproduction's actual masking condition.
@@ -1600,8 +1598,8 @@ test_busy_pane_turn_end_touch_resets_age() {
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/busy-reset.meta"
   record_pi_busy "$state" busy-reset
   printf 'working: setup complete\n' > "$state/busy-reset.status"
-  sig=$(seen_sig "$state/busy-reset.status"); printf '%s' "$sig" > "$state/.seen-busy-reset_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/busy-reset.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "busy-reset.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "Working...")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1634,8 +1632,8 @@ test_busy_pane_repeated_escalation_reaches_demand_deep_inspection() {
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/busy-demand.meta"
   record_pi_busy "$state" busy-demand
   printf 'working: setup complete\n' > "$state/busy-demand.status"
-  sig=$(seen_sig "$state/busy-demand.status"); printf '%s' "$sig" > "$state/.seen-busy-demand_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/busy-demand.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "busy-demand.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "Working...")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1688,8 +1686,8 @@ test_busy_pane_default_turn_age_bound_is_3600s() {
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/busy-default.meta"
   record_pi_busy "$state" busy-default
   printf 'working: setup complete\n' > "$state/busy-default.status"
-  sig=$(seen_sig "$state/busy-default.status"); printf '%s' "$sig" > "$state/.seen-busy-default_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/busy-default.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "busy-default.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "Working...")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1777,8 +1775,8 @@ long_run_case() {  # <name> <id> <window> <status-line>  -> sets LR_DIR
   printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/$id.meta"
   record_pi_busy "$state" "$id"
   printf '%s\n' "$status_line" > "$state/$id.status"
-  sig=$(seen_sig "$state/$id.status"); printf '%s' "$sig" > "$state/.seen-${id}_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/$id.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "${id}.status")"
+  key=$(fm_supervision_marker_key "$window")
   printf '%s' "$(hash_text 'Working...')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   touch -t 200001010000 "$state/$id.turn-ended"
@@ -1796,7 +1794,7 @@ test_busy_pane_declared_long_run_with_live_artifact_collapses_wedge_ladder() {
     "working: full suite under way, ~2h; long-run=$artifact"
   dir=$LR_DIR
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
 
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
     FM_STATE_OVERRIDE="$state" FM_BUSY_TURN_MAX_SECS=1 FM_STALE_ESCALATE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
@@ -1856,7 +1854,7 @@ test_busy_pane_declared_long_run_with_quiet_artifact_still_escalates() {
     "working: full suite under way, ~2h; long-run=$artifact"
   dir=$LR_DIR
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   triage="$state/.watch-triage.log"
 
   long_run_prime_no_relief "$dir" "$window" "$key"
@@ -1884,7 +1882,7 @@ test_busy_pane_declared_long_run_with_missing_artifact_still_escalates() {
     "working: full suite under way; long-run=$TMP_ROOT/never-created.log"
   dir=$LR_DIR
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
 
   long_run_prime_no_relief "$dir" "$window" "$key"
   grep -F "declared long-run artifact $TMP_ROOT/never-created.log missing" "$state/.watch-triage.log" >/dev/null \
@@ -1912,7 +1910,7 @@ test_busy_pane_long_run_declaration_superseded_by_later_status_line() {
   # A later working: note without the token is the current event: the earlier
   # declaration no longer describes what the worker is doing.
   printf 'working: suite finished, now fixing failures\n' >> "$state/busy-long-run-superseded.status"
-  printf '%s' "$(seen_sig "$state/busy-long-run-superseded.status")" > "$state/.seen-busy-long-run-superseded_status"
+  printf '%s' "$(seen_sig "$state/busy-long-run-superseded.status")" > "$state/.seen-$(fm_supervision_marker_key "busy-long-run-superseded.status")"
 
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
     FM_STATE_OVERRIDE="$state" FM_BUSY_TURN_MAX_SECS=1 FM_STALE_ESCALATE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
@@ -1944,7 +1942,7 @@ claude_busy_status() {  # <state-dir> <id> <status-line> <age-secs>
   local state=$1 id=$2 line=$3 age=$4
   printf '%s\n' "$line" > "$state/$id.status"
   set_mtime $(( $(date +%s) - age )) "$state/$id.status"
-  printf '%s' "$(seen_sig "$state/$id.status")" > "$state/.seen-${id}_status"
+  printf '%s' "$(seen_sig "$state/$id.status")" > "$state/.seen-$(fm_supervision_marker_key "${id}.status")"
 }
 
 # <turn-ended>: old (completed turn 2h ago), fresh (just completed), or none
@@ -1958,7 +1956,7 @@ claude_busy_case() {  # <name> <id> <window> <status-line> <status-age> <turn-en
   printf 'window=%s\nkind=ship\nharness=claude\n' "$window" > "$state/$id.meta"
   record_claude_busy "$state" "$id"
   claude_busy_status "$state" "$id" "$status_line" "$status_age"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   printf '%s' "$(hash_text '* Incubating... (7h 21m 9s)')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   case "$te" in
@@ -1990,7 +1988,7 @@ claude_busy_watch() {  # <dir> <window> <out>  -> background watcher pid in CB_P
 # first poll, so waiting for three advances proves two complete triage passes.
 claude_busy_expect_quiet() {  # <dir> <window> <pid> <out> <what>
   local dir=$1 window=$2 pid=$3 out=$4 what=$5 key count
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   count=$(cat "$dir/state/.count-$key" 2>/dev/null || echo 0)
   if ! wait_count_at_least "$dir/state/.count-$key" $(( count + 3 )) 150; then
     if kill -0 "$pid" 2>/dev/null; then
@@ -2032,7 +2030,7 @@ test_claude_busy_fresh_tool_progress_absorbed_past_turn_age_bound() {
     window="test:fm-cl-progress-$label"
     claude_busy_case "cl-progress-$label" "cl-progress-$label" "$window" "$status_line" 600 "$te" fresh
     dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
-    key=$(printf '%s' "$window" | tr ':/.' '___')
+    key=$(fm_supervision_marker_key "$window")
     claude_busy_watch "$dir" "$window" "$out"
     claude_busy_expect_quiet "$dir" "$window" "$CB_PID" "$out" "a Claude worker ($label) with a fresh tool boundary"
     [ ! -e "$state/.stale-since-$key" ] || { reap "$CB_PID"; fail "a fresh tool boundary ($label) did not clear the wedge timer"; }
@@ -2084,7 +2082,7 @@ test_busy_declared_park_past_turn_age_bound_is_absorbed() {
     window="test:fm-busy-park-$label"
     claude_busy_case "busy-park-$label" "busy-park-$label" "$window" "$status_line" 600 old none
     dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
-    key=$(printf '%s' "$window" | tr ':/.' '___')
+    key=$(fm_supervision_marker_key "$window")
     claude_busy_watch "$dir" "$window" "$out"
     claude_busy_expect_quiet "$dir" "$window" "$CB_PID" "$out" "a busy $label park inside its recheck window"
     [ ! -e "$state/.stale-since-$key" ] || { reap "$CB_PID"; fail "a busy $label park kept a wedge timer"; }
@@ -2105,7 +2103,7 @@ test_busy_declared_park_resurfaces_once_per_long_cadence() {
     window="test:fm-busy-park-old-$label"
     claude_busy_case "busy-park-old-$label" "busy-park-old-$label" "$window" "$status_line" 4000 old none
     dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
-    key=$(printf '%s' "$window" | tr ':/.' '___')
+    key=$(fm_supervision_marker_key "$window")
     claude_busy_watch "$dir" "$window" "$out"
     wait_for_exit "$CB_PID" 100 || fail "a busy $label park older than the recheck cadence never re-surfaced"
     grep -F "stale: $window (paused " "$out" >/dev/null || fail "the busy $label recheck did not use the declared-pause wording: $(cat "$out")"
@@ -2141,11 +2139,11 @@ test_busy_declared_park_ended_by_working_line_resumes_bound() {
   claude_busy_case busy-park-ended busy-park-ended "$window" \
     'paused: waiting for the handoff' 600 old none
   dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   : > "$state/.paused-$key"
   date +%s > "$state/.paused-resurfaced-$key"
   printf 'working: handoff arrived, resuming the rerun\n' >> "$state/busy-park-ended.status"
-  printf '%s' "$(seen_sig "$state/busy-park-ended.status")" > "$state/.seen-busy-park-ended_status"
+  printf '%s' "$(seen_sig "$state/busy-park-ended.status")" > "$state/.seen-$(fm_supervision_marker_key "busy-park-ended.status")"
   claude_busy_watch "$dir" "$window" "$out"
   claude_busy_expect_quiet "$dir" "$window" "$CB_PID" "$out" "a park just ended by a working: line"
   [ ! -e "$state/.paused-$key" ] || { reap "$CB_PID"; fail "a later working: line did not end the park's pause tracking"; }
@@ -2162,7 +2160,7 @@ test_afk_busy_declared_park_hands_off_plain_stale_on_long_cadence() {
   claude_busy_case afk-busy-park afk-busy-park "$window" \
     'paused: [key=b100-cutoff] waiting for the handoff until 18:00Z' 4000 old none
   dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   date '+%s' > "$state/.afk"
   claude_busy_watch "$dir" "$window" "$out"
   wait_for_exit "$CB_PID" 100 || fail "an away-mode busy park older than the recheck cadence was never handed off"
@@ -2186,8 +2184,8 @@ test_nonterminal_stale_repairs_missing_or_corrupt_timer() {
   printf 'idle building output' > "$capture_file"
   printf 'window=%s\nkind=ship\n' "$window" > "$state/quiet-timer.meta"
   printf 'working: still compiling\n' > "$state/quiet-timer.status"
-  sig=$(seen_sig "$state/quiet-timer.status"); printf '%s' "$sig" > "$state/.seen-quiet-timer_status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  sig=$(seen_sig "$state/quiet-timer.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "quiet-timer.status")"
+  key=$(fm_supervision_marker_key "$window")
   pane_hash=$(hash_text "idle building output")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -2559,13 +2557,13 @@ test_heartbeat_backstop_surfaces_unsurfaced_status() {
   # .hb-surfaced-* marker). This stands in for a per-wake-path miss; the heartbeat
   # fleet-scan backstop must catch it and wake firstmate.
   printf 'done: PR https://example.test/pr/5\n' > "$state/miss.status"
-  sig=$(seen_sig "$state/miss.status"); printf '%s' "$sig" > "$state/.seen-miss_status"
+  sig=$(seen_sig "$state/miss.status"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "miss.status")"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=1 "$WATCH" > "$out" &
   pid=$!; await_watcher_loop "$state" "$pid"
   wait_for_exit "$pid" 100 || fail "heartbeat backstop did not surface an unsurfaced captain-relevant status"
   grep -Fx "heartbeat" "$out" >/dev/null || fail "backstop did not exit with a heartbeat wake"
-  [ "$(cat "$state/.hb-surfaced-miss" 2>/dev/null || true)" = "done: PR https://example.test/pr/5" ] \
+  [ "$(cat "$state/.hb-surfaced-$(fm_supervision_marker_key "miss")" 2>/dev/null || true)" = "done: PR https://example.test/pr/5" ] \
     || fail "backstop did not record the status as surfaced (would re-fire next heartbeat)"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the backstop heartbeat failed"
   grep "$(printf '\theartbeat\t')" "$drain_out" >/dev/null || fail "backstop heartbeat was not queued"
@@ -2640,9 +2638,9 @@ test_afk_paused_changed_pane_hands_off_plain_stale() {
   back=$(( $(date +%s) - 500 ))
   if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
   else touch -m -d "@$back" "$statusf"; fi
-  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-afk-held_status"
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "afk-held.status")"
   date '+%s' > "$state/.afk"
-  key=$(printf '%s' "$window" | tr '.:/' '___')
+  key=$(fm_supervision_marker_key "$window")
 
   # Deliberately do not seed .hash-*: this is the changed-pane path that used to
   # call handle_paused_stale before AFK's one-shot daemon handoff.
@@ -2661,7 +2659,6 @@ test_afk_paused_changed_pane_hands_off_plain_stale() {
   pass "AFK changed paused panes hand off plain stale identities for daemon-owned pause triage"
 }
 
-test_signal_reason_is_actionable_classifier
 # Failed capture must not erase an ordinary task from supervision. Keep the
 # endpoint inventory independent of capture so an API error cannot prove loss.
 capture_failure_case() {  # <name> -> sets CF_DIR, CF_WINDOW
@@ -2705,7 +2702,7 @@ test_missing_scout_capture_reconciles_once() {
   local dir state window key
   capture_failure_case missing-scout
   dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   capture_failure_watch "$dir" "$window"
   printf 'missing\n' > "$dir/mode"
   wait_for_exit "$CF_PID" 150 || fail "an acknowledged working scout vanished without a reconciliation wake"
@@ -2729,7 +2726,7 @@ test_unavailable_capture_has_bounded_uncertainty() {
   local dir state window key since
   capture_failure_case unavailable-capture
   dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
-  key=$(printf '%s' "$window" | tr ':/.' '___'); since="$state/.capture-since-$key"
+  key=$(fm_supervision_marker_key "$window"); since="$state/.capture-since-$key"
   printf 'unavailable\n' > "$dir/mode"
   capture_failure_watch "$dir" "$window"
   wait_numeric_file "$since" 150 || { reap "$CF_PID"; fail "failed capture was skipped instead of starting bounded reconciliation"; }
@@ -2789,7 +2786,7 @@ test_busy_progress_park_review() {  # stable|ticking
   claude_busy_case "progress-park-$shape" "progress-park-$shape" "$window" \
     'paused: waiting for an upstream release' 4000 old fresh
   dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$window")
   if [ "$shape" = ticking ]; then
     ( i=0; while :; do printf '* Incubating... (%ss)' "$i" > "$dir/pane.txt"; touch "$state/progress-park-$shape.turn-progress"; i=$((i + 1)); sleep 0.3; done ) &
     ticker=$!
@@ -2820,7 +2817,7 @@ test_marker_status_identity() {
   local dir state out f sig
   dir=$(make_case marker-status); state="$dir/state"
   export FM_STATE_OVERRIDE="$state"
-  # shellcheck source=bin/fm-watch.sh
+  # shellcheck source=/dev/null
   . "$WATCH"
   printf 'done: ready\n' > "$state/a.b.status"
   cp -p "$state/a.b.status" "$state/a_b.status"
@@ -2845,7 +2842,7 @@ test_marker_heartbeat_identity() {
   local dir state
   dir=$(make_case marker-heartbeat); state="$dir/state"
   export FM_STATE_OVERRIDE="$state"
-  # shellcheck source=bin/fm-watch.sh
+  # shellcheck source=/dev/null
   . "$WATCH"
   printf 'done: ready\n' > "$state/a.b.status"
   cp -p "$state/a.b.status" "$state/a_b.status"
@@ -2890,7 +2887,7 @@ test_marker_pause_cleanup_identity() {
   local dir state peer count
   dir=$(make_case marker-pause-cleanup); state="$dir/state"
   export FM_STATE_OVERRIDE="$state"
-  # shellcheck source=bin/fm-watch.sh
+  # shellcheck source=/dev/null
   . "$WATCH"
   printf 'paused: external\n' > "$state/a.b.status"
   cp -p "$state/a.b.status" "$state/a_b.status"
@@ -2914,6 +2911,7 @@ if [ "$#" -gt 0 ]; then
   done
   exit "$marker_failed"
 fi
+test_signal_reason_is_actionable_classifier
 (test_marker_status_identity) || exit 1
 (test_marker_heartbeat_identity) || exit 1
 (test_marker_pane_stability_identity) || exit 1

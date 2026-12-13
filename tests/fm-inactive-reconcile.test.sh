@@ -5,6 +5,9 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# shellcheck source=bin/fm-supervision-marker-lib.sh
+. "$ROOT/bin/fm-supervision-marker-lib.sh"
+
 RECON="$ROOT/bin/fm-inactive-reconcile.sh"
 DRAIN="$ROOT/bin/fm-wake-drain.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
@@ -115,7 +118,7 @@ outcome_count() { # <home> <suffix>
 prime_seen() { # <state> <status>
   local state=$1 status=$2 sig
   if [ "$(uname)" = Darwin ]; then sig=$(stat -f '%z:%Fm' "$status"); else sig=$(stat -c '%s:%Y' "$status"); fi
-  printf '%s' "$sig" > "$state/.seen-$(basename "$status" | tr '.' '_')"
+  printf '%s' "$sig" > "$state/.seen-$(fm_supervision_marker_key "$(basename "$status")")"
 }
 
 reap() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
