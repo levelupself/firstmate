@@ -19,6 +19,16 @@ test_selected_harness_block_only() {
   pass "renderer prints exactly the selected harness block"
 }
 
+test_presentation_retry_is_required_for_every_primary_harness() {
+  local harness out
+  for harness in claude codex opencode pi pi-signed grok cursor unknown; do
+    out=$("$RENDER" --harness "$harness")
+    assert_contains "$out" 'WAKE_PRESENTATION_RETRY_REQUIRED' "$harness omitted presentation retry handling"
+    assert_contains "$out" "re-run \`bin/fm-wake-drain.sh\`" "$harness omitted the required drain retry"
+  done
+  pass "all primary harnesses require presentation retry before acknowledgement"
+}
+
 test_unknown_fallback() {
   local out
   out=$("$RENDER" --harness not-real)
@@ -196,6 +206,7 @@ test_pi_snippet_uses_effective_extension_path() {
   pass "pi supervision snippet renders the effective extension path"
 }
 
+test_presentation_retry_is_required_for_every_primary_harness
 test_selected_harness_block_only
 test_unknown_fallback
 test_common_wake_contract_is_emitted_for_every_harness

@@ -184,41 +184,72 @@ test_same_size_rewrite_is_detected_via_inode_identity() {
   pass "a same-size file rotation (new inode) is detected and falls back to a full re-fold"
 }
 
-test_read_failure_preserves_state_for_retry() {
-  local dir state reader statusfile cursor out before_cursor after_cursor
-  dir=$(make_case cursor-read-failure)
-  state="$dir/state"
-  reader="$dir/fail-reader"
-  statusfile="$state/task4.status"
-  cursor="$state/.task4.open-decisions-cursor"
-  out="$dir/drain.out"
+test_read_failure_requires_retry_and_preserves_independent_decisions() {
+  local queue dir state reader statusfile cursor out err before_cursor before_manifest rc
+  for queue in empty nonempty; do
+    dir=$(make_case "cursor-read-failure-$queue")
+    state="$dir/state"
+    reader="$dir/fail-reader"
+    statusfile="$state/task4.status"
+    cursor="$state/.task4.open-decisions-cursor"
+    out="$dir/drain.out"
+    err="$dir/drain.err"
 
-  printf 'needs-decision [key=x]: something important\n' > "$statusfile"
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
-    || fail "bootstrap drain before the injected read failure failed"
-  grep -F 'task4' "$out" | grep -F '[key=x]' | grep -F 'something important' >/dev/null \
-    || fail "the decision did not surface on the bootstrap drain"
-  [ -s "$cursor" ] || fail "no cursor was persisted after the bootstrap drain"
-  before_cursor=$(LC_ALL=C cksum "$cursor")
+    printf 'needs-decision [key=x]: something important\n' > "$statusfile"
+    FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
+      || fail "bootstrap drain before the injected read failure failed"
+    [ -s "$cursor" ] || fail "no cursor was persisted after the bootstrap drain"
+    before_cursor=$(LC_ALL=C cksum "$cursor")
+    before_manifest=$(LC_ALL=C cksum "$state/.status-presentation-cursor")
 
-  printf 'working: more routine content\n' >> "$statusfile"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$reader"
-  chmod +x "$reader"
+    printf 'note: unread answer survives the failed presentation\n' >> "$statusfile"
+    printf 'needs-decision [key=independent]: choose the independent route\n' > "$state/task9.status"
+    append_filler "$state/task9.status" 40 >/dev/null
+    cat > "$reader" <<'SH'
+#!/usr/bin/env bash
+case "$1" in */task4.status) exit 1 ;; esac
+dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null
+SH
+    chmod +x "$reader"
+    if [ "$queue" = nonempty ]; then
+      append_wake "$state" check unrelated.check.sh 'check: unrelated result' \
+        || fail "could not queue the unrelated result"
+      cp "$state/.wake-queue" "$dir/queue.before"
+    fi
 
-  FM_STATE_OVERRIDE="$state" FM_STATUS_SPAN_READER="$reader" "$DRAIN" > "$out" \
-    || fail "wake drain failed instead of preserving state after the injected read failure"
-  [ ! -s "$out" ] \
-    || fail "the failed presentation read emitted a partial status presentation: $(command cat "$out")"
-  after_cursor=$(LC_ALL=C cksum "$cursor")
-  [ "$after_cursor" = "$before_cursor" ] \
-    || fail "the failed read advanced or rewrote the persisted cursor"
+    rc=0
+    FM_STATE_OVERRIDE="$state" FM_STATUS_SPAN_READER="$reader" "$DRAIN" > "$out" 2> "$err" || rc=$?
+    [ "$rc" -ne 0 ] || fail "$queue queue: failed presentation returned success instead of requiring retry"
+    grep -F 'WAKE_PRESENTATION_RETRY_REQUIRED:' "$err" >/dev/null \
+      || fail "$queue queue: failed presentation omitted the explicit retry obligation"
+    if grep -F 'WAKE_ACK_REQUIRED:' "$err" >/dev/null; then
+      fail "$queue queue: failed presentation offered an all-handled acknowledgement"
+    fi
+    [ "$(LC_ALL=C cksum "$cursor")" = "$before_cursor" ] \
+      || fail "$queue queue: the failed read advanced the decision cursor"
+    [ "$(LC_ALL=C cksum "$state/.status-presentation-cursor")" = "$before_manifest" ] \
+      || fail "$queue queue: the failed read advanced the presentation cursor"
+    grep -F 'task9 [key=independent] needs-decision: choose the independent route' "$out" >/dev/null \
+      || fail "$queue queue: one failed status read suppressed the independent buried decision"
+    if [ "$queue" = nonempty ]; then
+      grep -F 'check: unrelated result' "$out" >/dev/null || fail "failed presentation hid the raw wake"
+      cmp -s "$state/.wake-queue" "$dir/queue.before" || fail "failed presentation consumed raw wakes"
+    fi
 
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" \
-    || fail "wake drain did not recover after the injected read failure"
-  grep -F 'task4' "$out" | grep -F '[key=x]' | grep -F 'something important' >/dev/null \
-    || fail "the open decision disappeared when presentation reads recovered: $(command cat "$out")"
-
-  pass "a failed presentation read preserves status state for retry"
+    FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$err" \
+      || fail "$queue queue: drain did not recover after the injected read failure"
+    grep -F 'task4 [key=x] needs-decision: something important' "$out" >/dev/null \
+      || fail "$queue queue: the open decision disappeared after repair"
+    grep -F 'task4 note: unread answer survives the failed presentation' "$out" >/dev/null \
+      || fail "$queue queue: repair did not replay the unpresented answer"
+    grep -F 'task9 [key=independent] needs-decision: choose the independent route' "$out" >/dev/null \
+      || fail "$queue queue: repair lost the independent decision"
+    if [ "$queue" = nonempty ]; then
+      ack_drain_err "$state" "$err" || fail "repaired presentation could not be acknowledged"
+      [ ! -s "$state/.wake-queue" ] || fail "acknowledged repaired drain retained raw wakes"
+    fi
+    pass "$queue queue: presentation failure requires retry, preserves cursors and wakes, and surfaces independent decisions"
+  done
 }
 
 test_cursor_cache_read_failure_refolds_without_replaying_unread_status() {
@@ -383,7 +414,7 @@ test_captain_held_fold_cache_is_refolded_under_current_semantics() {
 
 test_truncated_log_falls_back_to_a_full_refold_not_a_dropped_decision
 test_same_size_rewrite_is_detected_via_inode_identity
-test_read_failure_preserves_state_for_retry
+test_read_failure_requires_retry_and_preserves_independent_decisions
 test_cursor_cache_read_failure_refolds_without_replaying_unread_status
 test_pre_fix_cursor_refolds_corr_tagged_decision
 test_previous_fold_cache_is_refolded_under_current_semantics
