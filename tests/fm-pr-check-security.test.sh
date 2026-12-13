@@ -28,6 +28,7 @@ REAL_CHMOD=$(command -v chmod)
 REAL_BASENAME=$(command -v basename)
 REAL_NODE=$(command -v node)
 REAL_CMP=$(command -v cmp)
+REAL_CAT=$(command -v cat)
 
 ack_watcher_cycle() {  # <state>
   local state=$1 err sequence generation
@@ -3930,6 +3931,7 @@ if [ "\${FM_TEST_WRITER:-}" = A ] && [ "\$last" = '$dir/home/state/task-a.pr-pol
 fi
 if [ "\${FM_TEST_WRITER:-}" = B ] && [ "\$last" = '$dir/home/state/task-a.meta' ]; then
   : > '$dir/b-publishing'
+  : > '$dir/b-at-lock'
 fi
 exec '$REAL_MV' "\$@"
 SH
@@ -3938,7 +3940,17 @@ SH
 '$REAL_CP' "\$@" || exit 1
 [ "\${FM_TEST_WRITER:-}" != B ] || : > '$dir/b-prepared'
 SH
-  chmod +x "$dir/fakebin/mv" "$dir/fakebin/cp"
+  cat > "$dir/fakebin/cat" <<SH
+#!/usr/bin/env bash
+if [ "\${!#}" = '$dir/home/state/.meta-task-a.lock/pid' ]; then
+  case "\${FM_TEST_WRITER:-}" in
+    B) : > '$dir/b-at-lock' ;;
+    C) : > '$dir/c-at-lock' ;;
+  esac
+fi
+exec '$REAL_CAT' "\$@"
+SH
+  chmod +x "$dir/fakebin/mv" "$dir/fakebin/cp" "$dir/fakebin/cat"
 }
 
 wait_for_writer_barrier() {
@@ -3965,8 +3977,7 @@ test_registration_writers_serialize_publication() {
       FM_TEST_WRITER=B run_check_entry "$dir" task-a "https://github.com/o/r/pull/$second" \
         > "$dir/b.out" 2> "$dir/b.err" &
       b_pid=$!
-      # B may wait before preparation, or at the task lock after preparation.
-      sleep 0.4
+      wait_for_writer_barrier "$dir/b-at-lock" || boundary=1
       overtook=0
       [ ! -e "$dir/b-publishing" ] || overtook=1
       : > "$dir/release-a"
@@ -4040,10 +4051,15 @@ test_registration_and_cleanup_serialize() {
   a_pid=$!
   boundary=0
   wait_for_writer_barrier "$dir/a-waiting" || boundary=1
-  FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" PATH="$dir/fakebin:$BASE_PATH" \
-    "$TEARDOWN" task-a --force > "$dir/cleanup.out" 2> "$dir/cleanup.err" &
+  (
+    FM_TEST_WRITER=C FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" PATH="$dir/fakebin:$BASE_PATH" \
+      "$TEARDOWN" task-a --force > "$dir/cleanup.out" 2> "$dir/cleanup.err"
+    cleanup_rc=$?
+    : > "$dir/c-at-lock"
+    exit "$cleanup_rc"
+  ) &
   cleanup_pid=$!
-  sleep 0.4
+  wait_for_writer_barrier "$dir/c-at-lock" || boundary=1
   removed=0
   [ -e "$dir/home/state/task-a.meta" ] || removed=1
   : > "$dir/release-a"
