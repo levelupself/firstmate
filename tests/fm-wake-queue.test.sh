@@ -181,6 +181,88 @@ SH
   pass "registered custom check output is queued before cadence suppression"
 }
 
+# Exercise the real watcher and acknowledge each delivery, retaining A's bytes
+# and condition throughout. The nonzero interval must not postpone an unfinished
+# sweep; interval zero must not let repeated output preempt status delivery.
+test_due_checks_are_fair_across_acknowledged_cycles() {
+  local interval dir state fakebin id cycle out drain_out err a_count z_count
+  for interval in 300 0; do
+    dir=$(make_case "fair-checks-$interval")
+    state="$dir/state"
+    fakebin="$dir/fakebin"
+    for id in a z; do
+      cat > "$state/$id.check.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' '$id' >> '$dir/executed'
+printf '%s\\n' '$id independent condition'
+SH
+      chmod 0700 "$state/$id.check.sh"
+      FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" "$id" >/dev/null \
+        || fail "could not register $id for fair sweep"
+    done
+    for cycle in 1 2 3 4; do
+      # Make the next sweep due without disturbing any unfinished traversal.
+      [ ! -e "$state/.last-check" ] || touch -t 200001010000 "$state/.last-check"
+      out="$dir/watch-$cycle.out"
+      drain_out="$dir/drain-$cycle.out"
+      err="$dir/drain-$cycle.err"
+      PATH="$fakebin:$PATH" FM_BACKEND=tmux FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+        FM_POLL=0.01 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL="$interval" FM_HEARTBEAT=999999 \
+        "$WATCH" > "$out" &
+      wait_for_exit "$!" 100 || fail "fair sweep $cycle did not deliver a condition"
+      FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2> "$err" \
+        || fail "fair sweep $cycle could not drain"
+      grep -F 'independent condition' "$drain_out" >/dev/null \
+        || fail "fair sweep $cycle lost its check result"
+      ack_drain_err "$state" "$err" || fail "fair sweep $cycle could not acknowledge"
+      [ ! -s "$state/.wake-queue" ] || fail "acknowledged fair sweep left queued rows"
+    done
+    a_count=$(grep -cx a "$dir/executed" || true)
+    z_count=$(grep -cx z "$dir/executed" || true)
+    [ "$a_count" -ge 2 ] && [ "$z_count" -ge 2 ] \
+      || fail "interval=$interval repeated A starved Z across four acknowledged cycles (a=$a_count z=$z_count)"
+  done
+  pass "independent due checks run fairly across acknowledged cycles at positive and zero intervals"
+}
+
+test_zero_interval_check_preserves_status_delivery() {
+  local dir state fakebin id cycle out err drain_out
+  dir=$(make_case zero-check-status)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  for id in a z; do
+    cat > "$state/$id.check.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' '$id' >> '$dir/executed'
+printf '%s\\n' '$id persistent condition'
+SH
+    chmod 0700 "$state/$id.check.sh"
+    FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" "$id" >/dev/null \
+      || fail "could not register zero-interval $id"
+  done
+  for cycle in 1 2; do
+    printf 'done: independent status %s\n' "$cycle" >> "$state/task.status"
+    out="$dir/watch-$cycle.out"
+    err="$dir/drain-$cycle.err"
+    drain_out="$dir/drain-$cycle.out"
+    PATH="$fakebin:$PATH" FM_BACKEND=tmux FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+      FM_POLL=0.01 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 \
+      "$WATCH" > "$out" &
+    wait_for_exit "$!" 100 || fail "zero-interval watcher did not deliver"
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2> "$err" \
+      || fail "zero-interval drain failed"
+    grep "$(printf '\tsignal\t')" "$drain_out" | grep -F "$state/task.status" >/dev/null \
+      || fail "zero-interval actionable check starved independent status delivery"
+    grep "$(printf '\tcheck\t')" "$drain_out" | grep -F 'persistent condition' >/dev/null \
+      || fail "status delivery lost the already captured check result"
+    [ "$(wc -l < "$dir/executed")" -le "$cycle" ] \
+      || fail "one loop ran an unbounded batch of checks before delivering status"
+    ack_drain_err "$state" "$err" || fail "zero-interval status acknowledgement failed"
+  done
+  grep -x z "$dir/executed" >/dev/null || fail "status deliveries prevented progress to Z"
+  pass "zero-interval checks preserve status delivery and bound per-loop check execution"
+}
+
 test_atomic_double_drain() {
   local dir state out1 out2 count1 count2 sequence generation leftover
   dir=$(make_case double-drain)
@@ -959,6 +1041,15 @@ test_historical_annotation_skips_announced_status() {
     || fail "a direct status row lost its annotation"
   pass "historical annotations replay nothing already announced and keep everything new"
 }
+
+check_regressions_failed=0
+for check_test in \
+  test_due_checks_are_fair_across_acknowledged_cycles \
+  test_zero_interval_check_preserves_status_delivery
+do
+  ("$check_test") || check_regressions_failed=1
+done
+[ "$check_regressions_failed" -eq 0 ] || fail "due-check fairness regressions failed"
 
 sequence_regressions_failed=0
 for sequence_test in \
