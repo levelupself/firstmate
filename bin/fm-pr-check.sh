@@ -118,7 +118,6 @@ META_TMP=
 META_LOCK=
 META_LOCK_HELD=0
 pr_check_cleanup() {
-  fm_task_meta_lock_release || true
   fm_pr_poll_cleanup
   [ -z "$META_TMP" ] || rm -f -- "$META_TMP"
   if [ "$META_LOCK_HELD" = 1 ]; then
@@ -139,7 +138,6 @@ META_LOCK_HELD=1
 META_DEVICE=$(fm_pr_file_device "$META") || exit 1
 STATE_DEVICE=$(fm_pr_file_device "$STATE") || exit 1
 [ "$META_DEVICE" = "$STATE_DEVICE" ] || { echo "error: task metadata is unavailable" >&2; exit 1; }
-fm_task_meta_lock_acquire "$META" || { echo "error: task metadata mutation lock is unavailable" >&2; exit 1; }
 META_TMP=$(mktemp "$STATE/.fm-pr-meta.XXXXXX") || exit 1
 EXISTING_PR=$(sed -n 's/^pr=//p' "$META" | tail -1)
 EXISTING_PR_OPENED_AT=$(sed -n 's/^pr_opened_at=//p' "$META" | tail -1)
@@ -165,19 +163,19 @@ fm_pr_metadata_identity_parse "$META_TMP" || exit 1
 fm_pr_regular_destination_on_device_or_absent "$META" "$STATE_DEVICE" || exit 1
 mv -f -- "$META_TMP" "$META" || exit 1
 META_TMP=
-fm_task_meta_lock_release || exit 1
 fm_pr_private_file_valid "$META" 600 "$STATE_DEVICE" || exit 1
 fm_pr_metadata_identity_parse "$META" || exit 1
 [ "$FM_PR_META_PROVIDER" = "$PROVIDER" ] && [ "$FM_PR_META_URL" = "$URL" ] \
   && [ "$FM_PR_META_HOST" = "$HOST" ] && [ "$FM_PR_META_PATH" = "$PROJECT_PATH" ] \
   && [ "$FM_PR_META_NUMBER" = "$NUMBER" ] || exit 1
-fm_lock_release "$META_LOCK"
-META_LOCK_HELD=0
-
+# Keep the task lock through poll validation: cleanup takes the same lock,
+# and a second registration must not replace metadata mid-publication.
 fm_pr_poll_publish_prepared || {
   echo "error: could not publish PR poll" >&2
   exit 1
 }
+fm_lock_release "$META_LOCK"
+META_LOCK_HELD=0
 fm_task_effort_capture_best_effort "$FM_ROOT" "$ID"
 printf 'armed: state/%s.check.sh\n' "$ID"
 

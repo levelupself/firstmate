@@ -60,6 +60,7 @@ FM_PR_POLL_EXPECT_DATA_HASH=
 FM_PR_POLL_EXPECT_TEMPLATE_HASH=
 FM_PR_POLL_EXPECT_DATA_IDENTITY=
 FM_PR_POLL_EXPECT_CHECK_IDENTITY=
+FM_PR_POLL_EXPECT_REG_IDENTITY=
 FM_PR_POLL_TEMPLATE=
 FM_PR_POLL_STATE_DEVICE=
 FM_PR_POLL_SNAPSHOT_ID=
@@ -439,22 +440,22 @@ fm_pr_poll_cleanup() {
   FM_PR_POLL_REG_TMP=
 }
 
+# Remove only this writer's inodes, check first. A delayed failure must never
+# revoke a replacement writer, even when both writers registered the same URL.
+fm_pr_poll_revoke_owned() {  # <destination> <prepared-file-identity>
+  local path=$1 expected=$2 current
+  [ -e "$path" ] || [ -L "$path" ] || return 0
+  [ ! -L "$path" ] && [ -n "$expected" ] || return 0
+  current=$(fm_pr_file_identity "$path") || return 1
+  [ "$current" = "$expected" ] || return 0
+  rm -f -- "$path"
+}
+
 fm_pr_poll_revoke_final() {
   local failed=0
-  # Neutralize the runnable name first so a failed rearm cannot consume state
-  # whose transactional registration did not commit successfully.
-  if [ -e "$FM_PR_POLL_CHECK_DEST" ] || [ -L "$FM_PR_POLL_CHECK_DEST" ]; then
-    rm -f -- "$FM_PR_POLL_CHECK_DEST" || failed=1
-  fi
-  if [ -e "$FM_PR_POLL_REG_DEST" ] || [ -L "$FM_PR_POLL_REG_DEST" ]; then
-    rm -f -- "$FM_PR_POLL_REG_DEST" || failed=1
-  fi
-  if [ -e "$FM_PR_POLL_DATA_DEST" ] || [ -L "$FM_PR_POLL_DATA_DEST" ]; then
-    rm -f -- "$FM_PR_POLL_DATA_DEST" || failed=1
-  fi
-  [ ! -e "$FM_PR_POLL_CHECK_DEST" ] && [ ! -L "$FM_PR_POLL_CHECK_DEST" ] || failed=1
-  [ ! -e "$FM_PR_POLL_REG_DEST" ] && [ ! -L "$FM_PR_POLL_REG_DEST" ] || failed=1
-  [ ! -e "$FM_PR_POLL_DATA_DEST" ] && [ ! -L "$FM_PR_POLL_DATA_DEST" ] || failed=1
+  fm_pr_poll_revoke_owned "$FM_PR_POLL_CHECK_DEST" "$FM_PR_POLL_EXPECT_CHECK_IDENTITY" || failed=1
+  fm_pr_poll_revoke_owned "$FM_PR_POLL_REG_DEST" "$FM_PR_POLL_EXPECT_REG_IDENTITY" || failed=1
+  fm_pr_poll_revoke_owned "$FM_PR_POLL_DATA_DEST" "$FM_PR_POLL_EXPECT_DATA_IDENTITY" || failed=1
   return "$failed"
 }
 
@@ -528,6 +529,7 @@ fm_pr_poll_prepare() {
     fm_pr_poll_cleanup
     return 1
   fi
+  FM_PR_POLL_EXPECT_REG_IDENTITY=$(fm_pr_file_identity "$FM_PR_POLL_REG_TMP") || { fm_pr_poll_cleanup; return 1; }
 }
 
 fm_pr_poll_publish_prepared() {

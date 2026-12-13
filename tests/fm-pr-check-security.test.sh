@@ -1501,7 +1501,14 @@ test_postrename_poll_validation_revokes_and_retries() {
         fail "post-rename $artifact $action fault was reported as success"
       fi
       fm_pr_poll_cleanup
-      assert_no_final_poll "$state"
+      ! fm_pr_poll_artifacts_valid "$state" task-a "$POLL" \
+        || fail "failed publication left a valid poll"
+      # Rollback owns only its prepared inodes. Prior-generation remnants are
+      # inert, and an injected symlink belongs to neither publication.
+      if [ "$action" = type ]; then
+        [ -L "$destination" ] || fail "rollback removed an unowned replacement"
+        rm -f -- "$destination"
+      fi
       [ "$(cat "$link_target")" = 'external sentinel' ] || fail "poll type fault changed an external target"
       [ "$(file_mode "$link_target")" = 644 ] || fail "poll type fault changed an external target mode"
 
@@ -1511,7 +1518,7 @@ test_postrename_poll_validation_revokes_and_retries() {
       fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "poll retry did not publish a valid pair"
     done
   done
-  pass "post-rename poll validation faults revoke both names and allow a clean retry"
+  pass "post-rename poll validation faults revoke owned files and allow a clean retry"
 }
 
 install_mv_fault() {
