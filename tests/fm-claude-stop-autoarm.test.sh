@@ -6,8 +6,9 @@
 # as a child of a fake harness (a bash symlink named "claude") whose pid is
 # written into the fixture home's state/.lock for ordinary owned-lock cases.
 # Stale-owner cases instead leave a dead recorded pid for the hook to reclaim
-# through the real fm-lock.sh path. The arm wrapper is a per-test fixture, so no
-# real watcher, model, or fleet state is touched.
+# through the real fm-lock.sh path. Most cases replace the arm wrapper; the
+# post-alarm recovery case uses the real arm, watcher, and drain in a fixture
+# home with a fake tmux. No model or live fleet state is touched.
 # shellcheck disable=SC2016 # single quotes are deliberate: $FM_HOME expands inside the fake harness child, and grep needles are literal strings
 set -u
 
@@ -452,6 +453,56 @@ test_post_alarm_actionable_close_is_suppressed() {
   pass "auto-arm: post-alarm actionable outcomes cannot continue or reset failure state"
 }
 
+# Hold the event until the real arm has verified startup, then let the real
+# one-shot watcher retire before auto-arm classifies the actionable result.
+test_post_alarm_verified_one_shot_reaches_handling() {
+  local dir out status producer drain_out drain_err sequence generation
+  dir=$(make_primary_dir "$TMP_ROOT/post-alarm-real-one-shot")
+  cp -R "$ROOT/bin/." "$dir/bin/"
+  mkdir -p "$dir/fakebin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
+  chmod +x "$dir/fakebin/tmux"
+  : > "$dir/state/task.meta"
+  : > "$dir/state/.claude-autoarm-failure-notified"
+  : > "$dir/state/.claude-autoarm-failure-alarmed"
+  printf 'session=sess-autoarm\ncount=3\nepoch=9\n' > "$dir/state/.turnend-claude-blocks"
+  (
+    for ((i=0; i<200; i++)); do
+      if grep -q '^watcher: started ' "$dir"/state/.claude-autoarm-output.* 2>/dev/null; then
+        : > "$dir/state/start-verified"
+        break
+      fi
+      sleep 0.1
+    done
+    printf 'done: verified one-shot recovery\n' > "$dir/state/task.status"
+  ) &
+  producer=$!
+  out=$(PATH="$dir/fakebin:$PATH" FM_BACKEND=tmux FM_POLL=0.1 \
+    FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=2147483647 FM_HEARTBEAT=2147483647 \
+    run_autoarm "$dir" 2>/dev/null); status=$?
+  wait "$producer" || fail "one-shot event producer failed"
+  assert_present "$dir/state/start-verified" "real arm never verified startup"
+  assert_absent "$dir/state/.watch.lock" "one-shot watcher left a live successor"
+  expect_code 2 "$status" "verified one-shot recovery after an alarm must reach handling"
+  assert_contains "$out" 'signal: task.status done: verified one-shot recovery' "recovered event was not delivered"
+  assert_absent "$dir/state/.claude-autoarm-failure-notified" "verified startup left the failure notice"
+  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "verified startup left the attended alarm"
+  assert_absent "$dir/state/.turnend-claude-blocks" "verified startup left the old block budget"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "verified one-shot did not record a handling handoff"
+  drain_err="$dir/drain.err"
+  drain_out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_BACKEND=tmux \
+    "$dir/bin/fm-wake-drain.sh" 2>"$drain_err") || fail "real handling drain failed"
+  assert_contains "$drain_out" 'verified one-shot recovery' "real drain lost the recovered event"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation .*/\1/p' "$drain_err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$drain_err")
+  [ -n "$sequence" ] && [ -n "$generation" ] || fail "real drain did not require acknowledgement"
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_BACKEND=tmux \
+    "$dir/bin/fm-wake-drain.sh" --ack-through "$sequence" --recovery-generation "$generation" \
+    >"$dir/ack.out" 2>"$dir/ack.err" || fail "real handling acknowledgement failed"
+  [ ! -s "$dir/state/.wake-queue" ] || fail "acknowledged recovery remained queued"
+  pass "auto-arm: verified post-alarm one-shot reaches real handling without a live successor"
+}
+
 test_benign_cycle_end_with_live_watcher_is_silent() {
   local dir out out2 status status2 pid identity
   dir=$(make_primary_dir "$TMP_ROOT/benign-live")
@@ -606,6 +657,7 @@ test_failed_close_rewakes_with_failure_banner
 test_failed_cycles_notify_once_and_keep_retrying
 test_unverified_clean_close_exhausts_retries
 test_post_alarm_actionable_close_is_suppressed
+test_post_alarm_verified_one_shot_reaches_handling
 test_benign_cycle_end_with_live_watcher_is_silent
 test_positive_recovery_budget_contention_preserves_episode
 test_arms_for_x_mode_poll_need_without_inflight
