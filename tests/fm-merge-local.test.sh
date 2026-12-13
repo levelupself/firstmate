@@ -229,4 +229,183 @@ capability_case unreachable-own mirror upstream unreachable
 capability_case unauthenticated-own mirror fork auth-failed
 capability_case ambiguous-forbidden mirror origin forbidden
 
+# Each race uses real repositories and mutates refs at an observable Git boundary.
+# Run the cases independently so one failure does not hide the other regressions.
+race_fixture() {
+  race_id=$1
+  race_repo="$TMP_ROOT/$race_id"
+  race_remote="$TMP_ROOT/$race_id.git"
+  git init -q -b main "$race_repo"
+  commit_file "$race_repo" baseline.txt baseline baseline
+  race_base=$(git -C "$race_repo" rev-parse HEAD)
+  git clone -q --bare "$race_repo" "$race_remote"
+  git -C "$race_repo" remote add origin "$race_remote"
+  git -C "$race_repo" checkout -q -b "fm/$race_id"
+  commit_file "$race_repo" a.txt a a
+  race_a=$(git -C "$race_repo" rev-parse HEAD)
+  git -C "$race_repo" checkout -q -b "fm/$race_id-second"
+  commit_file "$race_repo" b.txt b b
+  race_b=$(git -C "$race_repo" rev-parse HEAD)
+  git -C "$race_repo" checkout -q main
+  cat > "$home/state/$race_id.meta" <<EOF
+project=$race_repo
+mode=local-only
+spawned_at=2026-12-12T00:00:00Z
+EOF
+}
+
+race_merge() {
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ROOT/bin/fm-merge-local.sh" "$race_id" > "$TMP_ROOT/$race_id.out" 2>&1
+}
+
+race_receipt() {
+  grep -Fx "landed_sha=$race_a" "$home/data/local-landings/$race_id.receipt" >/dev/null \
+    || fail "receipt did not name selected A"
+  grep -Fx 'phase=landed' "$home/data/local-landings/$race_id.receipt" >/dev/null \
+    || fail "receipt was not completed"
+}
+
+race_task_ref() {
+  race_fixture race-task-ref
+  cat > "$race_repo/.git/hooks/pre-push" <<EOF
+#!/usr/bin/env bash
+exec git -C "$race_repo" update-ref "refs/heads/fm/$race_id" "$race_b"
+EOF
+  chmod +x "$race_repo/.git/hooks/pre-push"
+  race_merge || fail "selected A could not land: $(cat "$TMP_ROOT/$race_id.out")"
+  [ "$(git -C "$race_repo" rev-parse "fm/$race_id")" = "$race_b" ] || fail "task ref did not advance"
+  [ "$(git --git-dir="$race_remote" rev-parse main)" = "$race_a" ] \
+    || fail "task ref advanced during preflight: published unrecorded B instead of selected A"
+  [ "$(git -C "$race_repo" rev-parse main)" = "$race_a" ] || fail "local landing did not select A"
+  race_receipt
+  pass "task ref movement during preflight preserves selected commit and receipt"
+}
+
+race_default_ref() {
+  race_fixture race-default-ref
+  cat > "$race_repo/.git/hooks/pre-push" <<EOF
+#!/usr/bin/env bash
+exec git -C "$race_repo" merge --ff-only "$race_b"
+EOF
+  chmod +x "$race_repo/.git/hooks/pre-push"
+  if race_merge; then
+    fail "default base changed during preflight but landing did not refuse"
+  fi
+  grep -F 'default branch changed during preflight' "$TMP_ROOT/$race_id.out" >/dev/null \
+    || fail "changed base refusal did not explain the race"
+  [ "$(git --git-dir="$race_remote" rev-parse main)" = "$race_base" ] || fail "changed base was published"
+  [ ! -e "$home/data/local-landings/$race_id.receipt" ] || fail "changed base prepared a misleading receipt"
+  pass "default base movement during preflight refuses before publication"
+}
+
+# The wrapper delegates every operation to real Git. It models another writer
+# between landing and publication, or pauses a landing while a peer preflights.
+race_bin="$TMP_ROOT/race-bin"
+mkdir -p "$race_bin"
+real_git=$(command -v git)
+cat > "$race_bin/git" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [ "${1:-}" = -C ] && [ "$2" = "$RACE_REPO" ]; then
+  case "${3:-}" in
+    merge)
+      if [ "${RACE_ROLE:-}" = first ]; then
+        "$REAL_GIT" "$@"
+        : > "$RACE_REPO/../first-merged"
+        for ((i=0; i<200; i++)); do
+          [ ! -e "$RACE_REPO/../release-first" ] || exit 0
+          sleep 0.05
+        done
+        exit 1
+      elif [ "${RACE_ROLE:-}" = second ] && [ ! -e "$RACE_REPO/../first-published" ]; then
+        : > "$RACE_REPO/../overlap"
+      fi
+      ;;
+    push)
+      case " $* " in
+        *' --dry-run '*)
+          if [ "${RACE_ROLE:-}" = second ]; then
+            : > "$RACE_REPO/../second-preflight"
+          fi
+          ;;
+        *)
+          if [ "${RACE_ROLE:-}" = drift ]; then
+            "$REAL_GIT" -C "$RACE_REPO" merge --ff-only "$RACE_B" >/dev/null
+          fi
+          "$REAL_GIT" "$@"
+          if [ "${RACE_ROLE:-}" = first ]; then
+            "$REAL_GIT" --git-dir="$RACE_REMOTE" rev-parse main > "$RACE_REPO/../first-published"
+          fi
+          exit 0
+          ;;
+      esac
+      ;;
+  esac
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$race_bin/git"
+
+race_push_ref() {
+  race_fixture race-push-ref
+  PATH="$race_bin:$PATH" REAL_GIT="$real_git" RACE_REPO="$race_repo" \
+    RACE_B="$race_b" RACE_ROLE=drift race_merge || fail "immutable publication failed"
+  [ "$(git -C "$race_repo" rev-parse main)" = "$race_b" ] || fail "publication ref did not move"
+  [ "$(git --git-dir="$race_remote" rev-parse main)" = "$race_a" ] \
+    || fail "moving default ref replaced selected A during publication"
+  race_receipt
+  pass "publication uses immutable A even if an outside writer moves the default ref"
+}
+
+race_wait_file() {
+  local file=$1 i
+  for ((i=0; i<200; i++)); do
+    [ ! -e "$file" ] || return 0
+    sleep 0.05
+  done
+  return 1
+}
+
+race_concurrent() {
+  race_fixture race-concurrent
+  local other_home="$TMP_ROOT/other-home" first_pid second_pid first_rc=0 second_rc=0 sync_ok=1
+  mkdir -p "$other_home/state" "$other_home/data"
+  cp "$home/state/$race_id.meta" "$other_home/state/$race_id-second.meta"
+  PATH="$race_bin:$PATH" REAL_GIT="$real_git" RACE_REPO="$race_repo" \
+    RACE_REMOTE="$race_remote" RACE_ROLE=first race_merge &
+  first_pid=$!
+  race_wait_file "$TMP_ROOT/first-merged" || sync_ok=0
+  PATH="$race_bin:$PATH" REAL_GIT="$real_git" RACE_REPO="$race_repo" \
+    RACE_ROLE=second FM_HOME="$other_home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ROOT/bin/fm-merge-local.sh" "$race_id-second" > "$TMP_ROOT/second.out" 2>&1 &
+  second_pid=$!
+  race_wait_file "$TMP_ROOT/second-preflight" || sync_ok=0
+  # Give an unprotected peer time to reach merge while the first is suspended.
+  for ((i=0; i<20; i++)); do
+    [ ! -e "$TMP_ROOT/overlap" ] || break
+    sleep 0.05
+  done
+  : > "$TMP_ROOT/release-first"
+  wait "$first_pid" || first_rc=$?
+  wait "$second_pid" || second_rc=$?
+  [ "$sync_ok" = 1 ] || fail "concurrent fixture did not reach both boundaries"
+  [ "$first_rc" = 0 ] && [ "$second_rc" = 0 ] \
+    || fail "concurrent landing failed: $(cat "$TMP_ROOT/$race_id.out" "$TMP_ROOT/second.out")"
+  [ ! -e "$TMP_ROOT/overlap" ] || fail "another home's task mutated default before first publication completed"
+  [ "$(cat "$TMP_ROOT/first-published")" = "$race_a" ] || fail "peer head replaced first publication"
+  race_receipt
+  [ "$(git --git-dir="$race_remote" rev-parse main)" = "$race_b" ] || fail "peer publication did not complete"
+  grep -Fx "landed_sha=$race_b" "$other_home/data/local-landings/$race_id-second.receipt" >/dev/null \
+    || fail "peer receipt did not name B"
+  pass "project landing serialization spans publication across tasks and homes"
+}
+
+race_failed=0
+(race_task_ref) || race_failed=1
+(race_default_ref) || race_failed=1
+(race_push_ref) || race_failed=1
+(race_concurrent) || race_failed=1
+[ "$race_failed" = 0 ] || exit 1
+
 printf '# all fm-merge-local tests passed\n' 
