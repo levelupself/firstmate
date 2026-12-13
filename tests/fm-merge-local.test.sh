@@ -19,6 +19,12 @@ commit_file() {
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -q -m "$message"
 }
 
+# Omit unrelated deferred effort ingestion and fleet monitoring from fixtures.
+helper_root="$TMP_ROOT/helper-root"
+mkdir -p "$helper_root/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$helper_root/bin/fm-guard.sh"
+chmod +x "$helper_root/bin/fm-guard.sh"
+
 home="$TMP_ROOT/home"
 project="$TMP_ROOT/project"
 mirror="$TMP_ROOT/mirror.git"
@@ -44,7 +50,7 @@ mode=local-only
 spawned_at=2026-09-03T00:00:00Z
 EOF
 
-FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
   "$ROOT/bin/fm-merge-local.sh" local-publish > "$TMP_ROOT/local-publish.out"
 
 grep -F 'local-merge for local-publish proceeded with no backlog present' \
@@ -67,7 +73,7 @@ mode=local-only
 spawned_at=2026-09-03T00:00:30Z
 EOF
 printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
-if FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+if FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
     "$ROOT/bin/fm-merge-local.sh" missing-backlog-row > "$TMP_ROOT/missing-row.out" 2>&1; then
   fail "local landing unexpectedly accepted a missing backlog row"
 fi
@@ -93,7 +99,7 @@ mode=local-only
 spawned_at=2026-09-03T00:01:00Z
 EOF
 
-if FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+if FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
     "$ROOT/bin/fm-merge-local.sh" refused-publish >"$TMP_ROOT/refused.out" 2>&1; then
   fail "non-fast-forward remote unexpectedly allowed a local landing"
 fi
@@ -118,7 +124,7 @@ mode=local-only
 spawned_at=2026-09-03T00:02:00Z
 EOF
 
-if FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+if FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
     "$ROOT/bin/fm-merge-local.sh" no-publication-remote >"$TMP_ROOT/no-publication-remote.out" 2>&1; then
   fail "landing without a publication remote unexpectedly succeeded"
 fi
@@ -186,7 +192,7 @@ spawned_at=2026-09-05T00:00:00Z
 EOF
   case "$access" in
     denied|write-denied)
-      if ! FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      if ! FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
           "$ROOT/bin/fm-merge-local.sh" "$case_id" > "$output" 2>&1; then
         fail "read-only $other_name blocked approved landing: $(cat "$output")"
       fi
@@ -202,7 +208,7 @@ EOF
       pass "fork lands with writable $own_name and visibly excludes read-only $other_name ($access)"
       ;;
     *)
-      if FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      if FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
           "$ROOT/bin/fm-merge-local.sh" "$case_id" > "$output" 2>&1; then
         fail "$access own remote unexpectedly allowed landing"
       fi
@@ -255,7 +261,7 @@ EOF
 }
 
 race_merge() {
-  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$helper_root" \
     "$ROOT/bin/fm-merge-local.sh" "$race_id" > "$TMP_ROOT/$race_id.out" 2>&1
 }
 
@@ -377,7 +383,7 @@ race_concurrent() {
   first_pid=$!
   race_wait_file "$TMP_ROOT/first-merged" || sync_ok=0
   PATH="$race_bin:$PATH" REAL_GIT="$real_git" RACE_REPO="$race_repo" \
-    RACE_ROLE=second FM_HOME="$other_home" FM_ROOT_OVERRIDE="$ROOT" \
+    RACE_ROLE=second FM_HOME="$other_home" FM_ROOT_OVERRIDE="$helper_root" \
     "$ROOT/bin/fm-merge-local.sh" "$race_id-second" > "$TMP_ROOT/second.out" 2>&1 &
   second_pid=$!
   race_wait_file "$TMP_ROOT/second-preflight" || sync_ok=0
