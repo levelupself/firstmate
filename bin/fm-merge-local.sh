@@ -9,6 +9,11 @@
 # and combined failures from multiple push endpoints refuse before local movement.
 # Exclusions name the remote and denial; successful pushes name each participant.
 # Landing refuses without local movement if no publication participants remain.
+# A lock in the project's common Git directory serializes local landings across
+# tasks and homes through publication and receipt completion. Under that lock,
+# the default branch must still be clean and at its preflight base. Both merge
+# and every push use the selected immutable task commit; dry runs do not reserve
+# remote refs, and a later non-fast-forward publication still refuses.
 #
 # This is firstmate's merge gate-action (the captain's merge authority applied
 # locally instead of via a GitHub PR). It is the one sanctioned exception to hard
@@ -160,8 +165,22 @@ RECEIPT_DIR="$DATA/local-landings"
 RECEIPT="$RECEIPT_DIR/$ID.receipt"
 LANDING_LOCK="$STATE/.local-landing-$ID.lock"
 LANDING_LOCK_HELD=0
+# Resolve from PROJ because --git-common-dir can return a relative path.
+# Sharing this path also coordinates callers with distinct FM_HOME values.
+PROJECT_GIT_DIR=$(git -C "$PROJ" rev-parse --git-common-dir)
+case "$PROJECT_GIT_DIR" in
+  /*) ;;
+  *) PROJECT_GIT_DIR="$PROJ/$PROJECT_GIT_DIR" ;;
+esac
+PROJECT_GIT_DIR=$(cd "$PROJECT_GIT_DIR" && pwd -P)
+PROJECT_LOCK="$PROJECT_GIT_DIR/fm-local-landing.lock"
+PROJECT_LOCK_HELD=0
 
 landing_cleanup() {
+  if [ "$PROJECT_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$PROJECT_LOCK" || true
+    PROJECT_LOCK_HELD=0
+  fi
   if [ "$LANDING_LOCK_HELD" = 1 ]; then
     fm_lock_release "$LANDING_LOCK" || true
     LANDING_LOCK_HELD=0
@@ -172,6 +191,21 @@ trap landing_cleanup EXIT
 trap 'exit 1' HUP INT TERM
 fm_lock_acquire_wait "$LANDING_LOCK"
 LANDING_LOCK_HELD=1
+fm_lock_acquire_wait "$PROJECT_LOCK"
+PROJECT_LOCK_HELD=1
+
+# Network preflight can overlap another landing. Never apply its evidence to a
+# changed base, a different checked-out branch, or a newly dirty working tree.
+if [ "$(git -C "$PROJ" rev-parse "refs/heads/$DEFAULT")" != "$BEFORE_SHA" ]; then
+  echo "REFUSED: default branch changed during preflight; retry against the current base" >&2
+  exit 1
+fi
+[ "$(git -C "$PROJ" symbolic-ref --quiet --short HEAD)" = "$DEFAULT" ] \
+  || { echo "REFUSED: project left its default branch during preflight" >&2; exit 1; }
+[ -z "$(git -C "$PROJ" status --porcelain)" ] \
+  || { echo "REFUSED: project became dirty during preflight" >&2; exit 1; }
+git -C "$PROJ" merge-base --is-ancestor "$BEFORE_SHA" "$LANDED_SHA" \
+  || { echo "REFUSED: selected task commit is not a fast-forward of the default branch" >&2; exit 1; }
 
 receipt_value() {
   sed -n "s/^$1=//p" "$RECEIPT" 2>/dev/null | tail -1
@@ -255,12 +289,14 @@ else
   write_receipt prepared "$EVENT_AT" \
     || { echo "error: could not prepare local landing provenance" >&2; exit 1; }
 fi
-git -C "$PROJ" merge --ff-only "$BRANCH" >/dev/null
-after=$(git -C "$PROJ" rev-parse --short "$DEFAULT")
+git -C "$PROJ" merge --ff-only "$LANDED_SHA" >/dev/null
+[ "$(git -C "$PROJ" rev-parse "refs/heads/$DEFAULT")" = "$LANDED_SHA" ] \
+  || { echo "error: local landing did not reach the selected commit" >&2; exit 1; }
+after=$(git -C "$PROJ" rev-parse --short "$LANDED_SHA")
 while IFS= read -r remote; do
   [ -n "$remote" ] || continue
   if ! git -C "$PROJ" push --porcelain "$remote" \
-      "refs/heads/$DEFAULT:refs/heads/$DEFAULT" >/dev/null; then
+      "$LANDED_SHA:refs/heads/$DEFAULT" >/dev/null; then
     echo "error: local $DEFAULT landed, but publication to $remote failed; refusing to continue until that remote is updated without force" >&2
     exit 1
   fi
