@@ -4279,9 +4279,12 @@ test_closed_pr_with_reheld_copy_refuses_incomplete_retirement() {
   : > "$case_dir/tmux.log"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
-case "${1:-} ${2:-}" in
-  "pr view") printf '%s\n' 'pull_request:' '  number: 7' '  state: closed'; exit 0 ;;
-esac
+if [ "${1:-} ${2:-}" = 'api /repos/example/repo/pulls/7' ] \
+  && [ "${3:-}" = --jq ] \
+  && [ "${4:-}" = '{state: (if .merged then "merged" else .state end)}' ]; then
+  printf '%s\n' 'state: closed'
+  exit 0
+fi
 exit 1
 SH
   assert_merged_task_poll_armed "$case_dir"
