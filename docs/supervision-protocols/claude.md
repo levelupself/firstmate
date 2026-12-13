@@ -21,6 +21,8 @@ When this session owns supervision and away mode is not active:
    It requires the PID-strict live-watcher and fresh-beacon predicate at the Stop boundary, while the mid-turn pull guard accepts a fresh beacon without a live process under Claude's between-turns auto-arm model.
    It allows the stop when a watcher is healthy or the role-verified auto-arm owns recovery, while fresh failure epochs advance the bounded one-time attended fail-open progression described in [`turnend-guard.md`](../turnend-guard.md).
 9. Waiting on the hook-owned cycle is silent: do not send idle progress while the watcher is parked.
+10. Never open an interactive question or plan dialog (`AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`) while supervision is needed: it suspends the turn, so no Stop fires and no watcher runs until a human answers.
+    Ask in plain chat and end the turn instead; `bin/fm-interactive-pretool-check.sh` refuses those tools.
 
 The watcher itself remains `bin/fm-watch.sh`, and `bin/fm-watch-arm.sh` remains the verified arm wrapper that the Stop hook foregrounds.
 Re-arm attaches to an existing healthy cycle when one is already present and follows its verified successor chain.

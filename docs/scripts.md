@@ -56,6 +56,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |
+| `fm-interactive-pretool-check.sh` | Claude primary-home PreToolUse refusal of turn-suspending dialogs while supervision is needed (its header) |
 | `fm-signal-pretool-check.sh` | Crew and scout PreToolUse transport for the process-signal guard that fm-spawn installs (docs/signal-guard.md) |
 | `fm-signal-command-policy.mjs` | Semantic owner of the crew signal guard: a signal target must be provably the session's own (docs/signal-guard.md) |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |
