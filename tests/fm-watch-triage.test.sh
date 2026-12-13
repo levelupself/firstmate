@@ -2872,7 +2872,7 @@ SH
   fm_write_meta "$state/a.b.meta" "window=sess:fm-a.b" "backend=tmux"
   fm_write_meta "$state/a_b.meta" "window=sess:fm-a_b" "backend=tmux"
   watch_bg "$state" "$fakebin" "$out" env \
-    FM_FAKE_CREW_STATE='state: working · source: run · active' FM_STALE_ESCALATE_SECS=999999
+    FM_FAKE_CREW_STATE='state: working · source: run-step · active' FM_STALE_ESCALATE_SECS=999999
   pid=$!
   # Both static panes must accumulate their own consecutive observations.
   counts=0
