@@ -306,14 +306,13 @@ cycle_mark_predecessor_successor() {
 }
 
 clear_stale_recorded_watcher_lock() {
-  local lock_home lock_path lock_identity
-  lock_home=$(cat "$WATCH_LOCK/fm-home" 2>/dev/null || true)
-  lock_path=$(cat "$WATCH_LOCK/watcher-path" 2>/dev/null || true)
-  lock_identity=$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)
+  local owner=$1 pid=$2 identity=$3 record lock_home lock_path
+  record=${owner:-$WATCH_LOCK}
+  lock_home=$(cat "$record/fm-home" 2>/dev/null || true)
+  lock_path=$(cat "$record/watcher-path" 2>/dev/null || true)
   [ "$lock_home" = "$FM_HOME" ] || return 0
   [ "$lock_path" = "$WATCH" ] || return 0
-  [ -n "$lock_identity" ] || return 0
-  fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$WATCH_LOCK" downtime
+  fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$WATCH_LOCK" downtime "$owner" "$pid" "$identity"
 }
 
 # A watcher is "healthy" iff the lock names a live process that is genuinely THIS
@@ -493,9 +492,13 @@ fi
 
 if [ "$mode" = restart ]; then
   # Home-scoped stop: only the watcher pid recorded in THIS home's lock.
-  lock_pid=$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)
+  lock_owner=$(fm_lock_link_owner "$WATCH_LOCK" 2>/dev/null || true)
+  lock_record=${lock_owner:-$WATCH_LOCK}
+  lock_pid=$(cat "$lock_record/pid" 2>/dev/null || true)
+  lock_identity=$(cat "$lock_record/pid-identity" 2>/dev/null || true)
   if fm_pid_alive "$lock_pid"; then
-    if fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
+    if fm_lock_owner_matches "$WATCH_LOCK" "$lock_owner" "$lock_pid" "$lock_identity" \
+      && fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
       kill -TERM "$lock_pid" 2>/dev/null || true
       # Wait for it to actually exit before relaunching, so the fresh watcher
       # either takes a released lock or reclaims a now-dead-pid stale lock instead
@@ -506,7 +509,7 @@ if [ "$mode" = restart ]; then
         i=$((i + 1))
       done
     else
-      if ! clear_stale_recorded_watcher_lock; then
+      if ! clear_stale_recorded_watcher_lock "$lock_owner" "$lock_pid" "$lock_identity"; then
         echo "watcher: FAILED - stale watcher recovery state could not be persisted" >&2
         exit 1
       fi

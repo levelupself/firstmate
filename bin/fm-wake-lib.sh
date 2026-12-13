@@ -22,11 +22,23 @@ fm_current_pid() {
 }
 
 fm_pid_alive() {
-  local pid=$1
+  local pid=$1 proc_root stat_line process_state
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
-  kill -0 "$pid" 2>/dev/null
+  kill -0 "$pid" 2>/dev/null || return 1
+  proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  if [ -r "$proc_root/$pid/stat" ]; then
+    stat_line=$(cat "$proc_root/$pid/stat" 2>/dev/null) || return 0
+    read -r process_state _ <<< "${stat_line##*)}"
+  else
+    process_state=$(LC_ALL=C ps -p "$pid" -o stat= 2>/dev/null) || return 0
+    process_state=${process_state#"${process_state%%[![:space:]]*}"}
+  fi
+  # A zombie still passes kill -0 but can never release its lock. Unknown
+  # process-table evidence remains live rather than authorizing reclamation.
+  case "$process_state" in Z*|X*) return 1 ;; esac
+  return 0
 }
 
 fm_pid_identity() {
@@ -364,8 +376,11 @@ fm_lock_owner_dir() {
 }
 
 fm_lock_prepare_owner() {
-  local ownerdir=$1 mypid back
+  local ownerdir=$1 mypid back identity
   mypid=${BASHPID:-$$}
+  identity=$(fm_pid_identity "$mypid") || return 1
+  [ -n "$identity" ] || return 1
+  printf '%s\n' "$identity" > "$ownerdir/pid-identity" 2>/dev/null || return 1
   printf '%s\n' "$mypid" > "$ownerdir/pid" 2>/dev/null || return 1
   back=$(cat "$ownerdir/pid" 2>/dev/null || true)
   [ "$back" = "$mypid" ]
@@ -497,8 +512,30 @@ fm_lock_mid_acquire_is_fresh() {
   return 1
 }
 
+# Legacy live holders without incarnation evidence remain protected. A failed
+# identity probe is unknown, not permission to steal a live process's lock.
+fm_lock_owner_alive() {
+  local lockdir=$1 pid=$2 recorded current
+  fm_pid_alive "$pid" || return 1
+  recorded=$(cat "$lockdir/pid-identity" 2>/dev/null || true)
+  [ -n "$recorded" ] || return 0
+  current=$(fm_pid_identity "$pid") || return 0
+  [ "$recorded" = "$current" ]
+}
+
+fm_lock_owner_matches() {
+  local lockdir=$1 expected_owner=$2 expected_pid=$3 expected_identity=$4
+  if [ -n "$expected_owner" ]; then
+    fm_lock_points_to_owner "$lockdir" "$expected_owner" || return 1
+  else
+    [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 1
+  fi
+  [ "$(cat "$lockdir/pid" 2>/dev/null || true)" = "$expected_pid" ] || return 1
+  [ "$(cat "$lockdir/pid-identity" 2>/dev/null || true)" = "$expected_identity" ]
+}
+
 fm_lock_recheck_stale_owner() {
-  local lockdir=$1 expected_owner=$2 expected_pid=$3 actual_pid
+  local lockdir=$1 expected_owner=$2 expected_pid=$3 expected_identity=${4:-} actual_pid
   if [ -n "$expected_owner" ]; then
     fm_lock_points_to_owner "$lockdir" "$expected_owner" || return 1
   elif [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
@@ -506,7 +543,8 @@ fm_lock_recheck_stale_owner() {
   fi
   actual_pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   [ "$actual_pid" = "$expected_pid" ] || return 1
-  if fm_pid_alive "$actual_pid"; then
+  [ "$(cat "$lockdir/pid-identity" 2>/dev/null || true)" = "$expected_identity" ] || return 1
+  if fm_lock_owner_alive "$lockdir" "$actual_pid"; then
     return 1
   fi
   if fm_lock_mid_acquire_is_fresh "$lockdir" "$actual_pid"; then
@@ -559,7 +597,7 @@ _fm_recovery_marker_publish() {
   local marker=$1 kind=${2:-downtime} lock saved_token generation=''
   case "$kind" in handling|downtime) ;; *) return 1 ;; esac
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   if [ -d "$marker" ] && [ ! -L "$marker" ]; then
     fm_lock_release "$lock"
     return 1
@@ -586,7 +624,7 @@ _fm_recovery_marker_publish() {
 _fm_recovery_marker_begin_handling() {
   local marker=$1 expected_generation=${2:-} lock line generation
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   if ! fm_recovery_marker_read "$marker"; then
     fm_lock_release "$lock"
     return 1
@@ -615,7 +653,7 @@ fm_recovery_marker_snapshot() {
   local marker=$1 lock
   FM_RECOVERY_MARKER_TOKEN=
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   fm_recovery_marker_read "$marker" || true
   fm_lock_release "$lock"
 }
@@ -624,7 +662,7 @@ _fm_recovery_marker_ack() {
   local marker=$1 expected_generation=$2 lock tmp line
   [ -n "$expected_generation" ] || return 2
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   if ! fm_recovery_marker_read "$marker" \
     || [ "${FM_RECOVERY_MARKER_TOKEN##*:}" != "$expected_generation" ]; then
     fm_lock_release "$lock"
@@ -647,13 +685,16 @@ _fm_recovery_marker_ack() {
 }
 
 _fm_recovery_marker_arm_check() {
-  local marker=$1 lock line quarantine
+  local marker=$1 lock line quarantine rc
   FM_RECOVERY_MARKER_ACTION='none'
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  if ! fm_lock_acquire_wait "$lock"; then
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
+  if fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}"; then
+    :
+  else
+    rc=$?
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-    return 1
+    return "$rc"
   fi
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
     if [ -s "$FM_WAKE_QUEUE" ]; then
@@ -712,6 +753,29 @@ _fm_recovery_marker_arm_check() {
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 }
 
+# Compare the restart's original snapshot under the same reclaim exclusion used
+# by acquisition. Publishing recovery precedes removal; a replacement survives
+# without creating a false downtime episode. Missing legacy identity is never
+# sufficient to clear a live holder.
+_fm_recovery_clear_stale_lock() {
+  local marker=$1 target=$2 kind=$3 owner=$4 pid=$5 identity=$6 steal rc=0
+  [ -n "$pid" ] && [ -n "$identity" ] || return 0
+  steal="$target.steal"
+  fm_lock_acquire_wait "$steal" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
+  if fm_lock_owner_matches "$target" "$owner" "$pid" "$identity" \
+    && ! fm_lock_owner_alive "$target" "$pid"; then
+    if _fm_recovery_marker_publish "$marker" "$kind"; then
+      if fm_lock_owner_matches "$target" "$owner" "$pid" "$identity"; then
+        fm_lock_remove_path "$target" || rc=$?
+      fi
+    else
+      rc=$?
+    fi
+  fi
+  fm_lock_release "$steal"
+  return "$rc"
+}
+
 fm_recovery_transition() {
   local marker=$1 action=$2 target=${3:-} value=${4:-}
   case "$action" in
@@ -732,7 +796,7 @@ fm_recovery_transition() {
     release-lock-existing)
       [ -n "$target" ] || return 1
       local lock="${marker}.lock"
-      fm_lock_acquire_wait "$lock" || return 1
+      fm_lock_acquire_wait "$lock" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
       if ! fm_recovery_marker_read "$marker"; then
         fm_lock_release "$lock"
         return 1
@@ -742,8 +806,7 @@ fm_recovery_transition() {
       ;;
     clear-stale-lock)
       [ -n "$target" ] || return 1
-      _fm_recovery_marker_publish "$marker" "${value:-downtime}" || return 1
-      fm_lock_remove_path "$target"
+      _fm_recovery_clear_stale_lock "$marker" "$target" "${value:-downtime}" "${5:-}" "${6:-}" "${7:-}"
       ;;
     *) return 2 ;;
   esac
@@ -766,7 +829,7 @@ fm_recovery_marker_arm_check() {
 }
 
 fm_lock_try_acquire() {
-  local lockdir=$1 pid steal cur rc steal_owner primary_owner
+  local lockdir=$1 pid steal cur rc steal_owner primary_owner primary_identity
   FM_LOCK_HELD_PID=
   FM_LOCK_OWNER_DIR=
   FM_LOCK_RECOVERED_PID=
@@ -778,7 +841,8 @@ fm_lock_try_acquire() {
   # Compare against ${BASHPID:-$$} inline, never via a command substitution:
   # $() forks a subshell whose BASHPID is not this frame's pid.
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
-  if [ -n "$pid" ] && [ "$pid" = "${BASHPID:-$$}" ]; then
+  if [ -n "$pid" ] && [ "$pid" = "${BASHPID:-$$}" ] \
+    && fm_lock_owner_alive "$lockdir" "$pid"; then
     # The recorded holder is THIS very process. Single-threaded bash can only
     # observe that when an interrupting trap abandoned the frame that held the
     # lock mid-critical-section (e.g. TERM inside a recovery-marker section,
@@ -794,7 +858,7 @@ fm_lock_try_acquire() {
     FM_LOCK_HELD_PID=$(cat "$lockdir/pid" 2>/dev/null || true)
     return 1
   fi
-  if fm_pid_alive "$pid"; then
+  if fm_lock_owner_alive "$lockdir" "$pid"; then
     FM_LOCK_HELD_PID=$pid
     return 1
   fi
@@ -812,7 +876,7 @@ fm_lock_try_acquire() {
   steal_owner=${FM_LOCK_OWNER_DIR:-}
 
   cur=$(cat "$lockdir/pid" 2>/dev/null || true)
-  if fm_pid_alive "$cur"; then
+  if fm_lock_owner_alive "$lockdir" "$cur"; then
     fm_lock_release "$steal"
     FM_LOCK_HELD_PID=$cur
     FM_LOCK_OWNER_DIR=
@@ -836,7 +900,8 @@ fm_lock_try_acquire() {
     primary_owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
   fi
   cur=$(cat "$lockdir/pid" 2>/dev/null || true)
-  if ! fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur"; then
+  primary_identity=$(cat "$lockdir/pid-identity" 2>/dev/null || true)
+  if ! fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur" "$primary_identity"; then
     fm_lock_release "$steal"
     FM_LOCK_HELD_PID=$(cat "$lockdir/pid" 2>/dev/null || true)
     FM_LOCK_OWNER_DIR=
@@ -866,28 +931,49 @@ fm_lock_try_acquire() {
   return "$rc"
 }
 
+# fm_lock_acquire_wait <path> [timeout-seconds]
+# No timeout preserves existing unbounded transactional callers. Supervision
+# queue/recovery/presentation callers pass FM_WAKE_LOCK_TIMEOUT (default 10 seconds).
+# A bounded wait returns EX_TEMPFAIL (75) with a diagnostic, never stealing a
+# live holder because it is old or slow. Zero means one acquisition attempt.
 fm_lock_acquire_wait() {
-  local lockdir=$1
+  local lockdir=$1 timeout=${2:-} deadline=
+  case "$timeout" in
+    '') ;;
+    *[!0-9]*) printf 'invalid lock timeout: %s\n' "$timeout" >&2; return 2 ;;
+    *) deadline=$((SECONDS + timeout)) ;;
+  esac
   while ! fm_lock_try_acquire "$lockdir"; do
+    if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
+      printf 'lock unavailable: %s (holder pid=%s)\n' "$lockdir" "${FM_LOCK_HELD_PID:-unknown}" >&2
+      return 75
+    fi
     sleep 0.1
   done
 }
 
 fm_lock_release() {
-  local lockdir=$1 pid current ownerdir
+  local lockdir=$1 pid current ownerdir record identity current_identity
   current=${BASHPID:-$$}
+  ownerdir=
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
-    pid=$(cat "$ownerdir/pid" 2>/dev/null || true)
-    [ "$pid" = "$current" ] || return 0
+  fi
+  record=${ownerdir:-$lockdir}
+  pid=$(cat "$record/pid" 2>/dev/null || true)
+  [ "$pid" = "$current" ] || return 0
+  identity=$(cat "$record/pid-identity" 2>/dev/null || true)
+  if [ -n "$identity" ]; then
+    current_identity=$(fm_pid_identity "$current") || return 0
+    [ "$identity" = "$current_identity" ] || return 0
+  fi
+  if [ -n "$ownerdir" ]; then
     fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
     rm -f "$lockdir" 2>/dev/null || return 0
     fm_lock_discard_owner "$ownerdir"
     return 0
   fi
-  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
-  [ "$pid" = "$current" ] || return 0
   fm_lock_clean_known_files "$lockdir"
   rmdir "$lockdir" 2>/dev/null || true
 }
@@ -1080,7 +1166,7 @@ fm_wake_append() {
   recovery_marker="$STATE/.watcher-down"
   status=0
 
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   fm_wake_sequence_checkpoint_locked reserve || status=$?
   seq=$FM_WAKE_SEQUENCE
   if [ "$status" -eq 0 ]; then
@@ -1105,7 +1191,7 @@ fm_wake_queued_keys() {
     signal|stale|check|heartbeat|context) ;;
     *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
   esac
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" "${FM_WAKE_LOCK_TIMEOUT:-10}" || return $?
   fm_wake_queued_keys_locked "$kind"
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 }
