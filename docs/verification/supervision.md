@@ -591,6 +591,22 @@ tests/fm-claude-stop-autoarm.test.sh
 tests/fm-turnend-guard.test.sh
 ```
 
+### Signal cleanup after an interrupted read, 2026-12-12
+
+Verified on Linux with GNU Bash 5.2.21 against the shared watcher process.
+The fixture interrupts a metadata read while its temporary `IFS` is empty.
+[`../watcher-continuity.md`](../watcher-continuity.md#regression-coverage) owns the cleanup guarantee; this process-level check does not claim new live vendor or backend validation.
+
+```sh
+env -u BASH_ENV nice -n 19 bash tests/fm-watch-checkpoint.test.sh test_term_during_nested_command_substitution_runs_cleanup
+```
+
+Observed output:
+
+```text
+ok - TERM during nested command substitution exits through watcher cleanup
+```
+
 ## Wedge-alarm channels
 
 The two real notification channels were bounded manually on 2026-07-10 on macOS 26.5.2 with Herdr 0.7.3.
