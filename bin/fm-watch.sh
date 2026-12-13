@@ -983,7 +983,9 @@ elif [ "$FM_RECOVERY_MARKER_ACTION" = recover ]; then
   WATCHER_RECOVERY_PENDING=1
 fi
 watcher_cleanup() {
-  local cleanup_status=0 owns_lock=0 transition=release-lock
+  # A signal can interrupt a read while its temporary IFS is still active.
+  # Cleanup helpers must parse process identities with normal whitespace.
+  local IFS=$' \t\n' cleanup_status=0 owns_lock=0 transition=release-lock
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "${WATCHER_PID:-}" ]; then
     owns_lock=1
     if [ "${WATCHER_RECOVERY_PENDING:-0}" -eq 1 ] \
