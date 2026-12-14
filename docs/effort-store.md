@@ -249,7 +249,11 @@ Claude `requestId` or `message.id` groups assistant blocks into turns; sidechain
 Codex `response_item` records with `payload.type: message`, `role: user`, and `content[]` blocks of `type: input_text` supply explicit `$skill-name` invocations.
 Developer instructions, assistant prose, and mirrored `event_msg` notifications do not count.
 Codex `function_call` records carry `name`, JSON `arguments`, and `call_id`; `custom_tool_call` records carry `name`, string `input`, and `call_id`.
-Reads of literal `skills/<name>/SKILL.md` paths through `read_file` or a simple `cat`, `head`, `tail`, or numeric-range `sed -n` command, including a single literal command inside the `exec` JavaScript wrapper, supply implicit loads when a matching tool result is completed without a recorded error.
+Reads of literal `skills/<name>/SKILL.md` paths through `read_file` or a simple `cat`, `head`, `tail`, or numeric-range `sed -n` command supply implicit loads when a matching supported result contains read output and is completed without a recorded error.
+The `exec` wrapper supports a single `text(await tools.exec_command({...}))` call (or the corresponding shell tool) with literal arguments; printed command metadata, uninvoked functions, conditional or caught reads, and dynamic wrappers remain unresolved.
+Relative paths use the call's literal `workdir` or `cwd`, then the session's directory context, with the launch directory as fallback.
+Structured command results require exit code zero; raw text and text-block results remain supported.
+Stricter extraction leaves already retained historical events intact rather than silently deleting earlier evidence.
 Running results and pending exit statuses do not establish loads; continuation results are not correlated back to the original read.
 Compound shell commands and dynamic paths are conservatively excluded.
 Simple reads naming multiple literal skill paths can establish loads, but combined results do not establish individual versions.
