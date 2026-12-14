@@ -355,7 +355,7 @@ fm_pending_reply_confirm_delivery() {  # <state-dir> <corr_id>
   return 2
 }
 
-# Preserve an expectation when a remote transport disconnect makes delivery
+# Preserve an expectation when transport or confirmation failure makes delivery
 # completion unknowable. This never resolves or retries the request; it moves
 # the existing prepared record to the owner's explicit unknown-delivery path.
 fm_pending_reply_mark_delivery_unknown() {  # <state-dir> <corr_id>
@@ -409,8 +409,8 @@ fm_pending_reply_reconcile_delivery() {  # <state-dir> <corr_id>
   return 1
 }
 
-# Drop an undelivered expectation after a failed send so transport failure does
-# not masquerade as a missed report later.
+# Drop an expectation only after positive non-submission evidence so a rejected
+# send does not masquerade as a missed report later.
 fm_pending_reply_discard_undelivered() {  # <state-dir> <corr_id>
   local state=$1 corr=$2 rec delivered marker
   rec=$(fm_pending_reply_path "$state" "$corr")

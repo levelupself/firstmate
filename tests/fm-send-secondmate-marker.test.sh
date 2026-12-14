@@ -51,12 +51,19 @@ case "${1:-}" in
     done
     if [ "$literal" = 1 ]; then
       printf '%s' "${1:-}" >> "$FM_SEND_LOG"
+      [ "${FM_TEST_SEND_OUTCOME:-}" != literal-failed ] || exit 1
+    elif [ "${1:-}" = Enter ]; then
+      printf 'Enter\n' >> "${FM_SEND_KEYS_LOG:-/dev/null}"
     fi
     exit 0 ;;
   display-message)
     for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
     printf '%%1\n'; exit 0 ;;
-  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  capture-pane)
+    if [ "${FM_TEST_SEND_OUTCOME:-}" = unknown ] && [ -s "${FM_SEND_KEYS_LOG:-/dev/null}" ]; then
+      exit 1
+    fi
+    printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
   list-windows) exit 0 ;;
 esac
 exit 0
@@ -73,7 +80,7 @@ SH
 # run_send <fakebin> <home> <send-log> -- <fm-send args...>
 # Runs fm-send.sh with the stubs on PATH against the given home (which holds
 # state/<id>.meta). FM_ROOT_OVERRIDE points at the same non-repo home so
-# fm-guard's tangle check stays silent; guard noise goes to stderr (discarded).
+# fm-guard's tangle check stays silent; guard noise goes to stderr.
 # FM_SEND_SETTLE=0 keeps the run fast. Truncates the log first; returns fm-send's
 # exit code.
 run_send() {
@@ -81,7 +88,7 @@ run_send() {
   : > "$log"
   env PATH="$fb:$PATH" \
     FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
-    "$SEND" "$@" 2>/dev/null
+    "$SEND" "$@"
 }
 
 # setup_home <name> -> echoes a fresh home dir with an empty state/.
@@ -254,6 +261,69 @@ test_marked_send_preserves_trailing_newlines() {
   pass "fm-send: marked secondmate payload preserves trailing newline bytes"
 }
 
+# Transport accepts literal text and Enter, then loses its confirmation read.
+# Exercise the real send and pending-reply owner, including repeated recovery
+# ticks, rather than substituting a verdict at fm-send's dispatch boundary.
+test_unconfirmed_local_delivery_is_recoverable() {
+  local dir fb log home rc corr rec marker keys err
+  dir="$TMP_ROOT/unknown"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"; keys="$dir/keys.log"; err="$dir/send.err"
+  home=$(setup_home unknown)
+  fm_write_secondmate_meta "$home/state/domain.meta" "$home" "sess:fm-domain"
+  printf 'needs-decision [key=answer]: choose the repair\n' > "$home/state/domain.status"
+  FM_TEST_SEND_OUTCOME=unknown FM_SEND_KEYS_LOG="$keys" \
+    run_send "$fb" "$home" "$log" domain --resolve-key answer 'apply the repair' 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "unknown local delivery must not report success"
+  [ "$(cat "$keys")" = Enter ] || fail "unknown fixture must accept exactly one Enter"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-pending-reply-lib.sh"
+  corr=$(fm_pending_reply_extract_corr "$(cat "$log")")
+  [ -n "$corr" ] || fail "unknown send must actually type correlated literal text"
+  rec=$(fm_pending_reply_path "$home/state" "$corr")
+  marker=$(fm_pending_reply_delivery_confirmation_path "$home/state" "$corr")
+  [ -f "$rec" ] || fail "unknown local delivery erased its pending-reply expectation"
+  [ "$(fm_pending_reply_get "$rec" phase)" = delivery_unknown ] \
+    || fail "unknown local delivery must use delivery_unknown recovery"
+  grep -Eq '^attempted=[0-9]+$' "$marker" \
+    || fail "unknown local delivery lost its attempted marker"
+  [ -z "$(fm_pending_reply_get "$rec" delivered_epoch)" ] \
+    || fail "unknown local delivery must not manufacture confirmation"
+  assert_contains "$(cat "$err")" 'do not resend' "unknown delivery must advise against blind resend"
+  fm_pending_reply_tick_one "$home/state" "$corr" idle || fail "unknown delivery recovery tick failed"
+  fm_pending_reply_tick_one "$home/state" "$corr" idle || fail "repeated recovery tick failed"
+  [ "$(fm_pending_reply_get "$rec" phase)" = escalated ] \
+    || fail "unknown delivery must remain recoverable through escalation"
+  [ -f "$marker" ] || fail "reconciliation lost the attempted marker"
+  [ -z "$(fm_pending_reply_get "$rec" recovery_attempted_epoch)" ] \
+    || fail "unknown delivery must not automatically resend"
+  [ "$(cat "$keys")" = Enter ] || fail "reconciliation retried submission"
+  if grep -Eq '^resolved.*key=answer' "$home/state/domain.status"; then
+    fail "unknown delivery closed the answer decision"
+  fi
+  pass "fm-send: accepted local send with unreadable confirmation remains recoverable without resend or decision closure"
+}
+
+test_rejected_literal_discards_new_expectation() {
+  local dir fb log home rc corr keys
+  dir="$TMP_ROOT/literal-failed"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"; keys="$dir/keys.log"
+  home=$(setup_home literal-failed)
+  fm_write_secondmate_meta "$home/state/domain.meta" "$home" "sess:fm-domain"
+  FM_TEST_SEND_OUTCOME=literal-failed FM_SEND_KEYS_LOG="$keys" \
+    run_send "$fb" "$home" "$log" domain 'apply the repair'; rc=$?
+  [ "$rc" -ne 0 ] || fail "rejected literal send must fail"
+  [ ! -s "$keys" ] || fail "rejected literal must not submit Enter"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-pending-reply-lib.sh"
+  corr=$(fm_pending_reply_extract_corr "$(cat "$log")")
+  [ -n "$corr" ] || fail "literal rejection fixture never attempted correlated text"
+  [ ! -e "$(fm_pending_reply_path "$home/state" "$corr")" ] \
+    || fail "positive pre-submission failure must discard the new expectation"
+  [ ! -e "$(fm_pending_reply_delivery_confirmation_path "$home/state" "$corr")" ] \
+    || fail "positive pre-submission failure must discard the attempted marker"
+  pass "fm-send: rejected literal text safely discards its new expectation"
+}
+
 test_secondmate_target_is_marked
 test_exact_secondmate_task_id_is_marked
 test_crewmate_target_is_not_marked
@@ -262,3 +332,5 @@ test_key_path_is_not_marked
 test_marker_is_label_plus_invisible_separator
 test_marker_transformation_is_idempotent
 test_marked_send_preserves_trailing_newlines
+test_rejected_literal_discards_new_expectation
+test_unconfirmed_local_delivery_is_recoverable

@@ -541,6 +541,14 @@ else
       echo "error: text delivery to remote secondmate $TARGET_REMOTE_ID is unknown; do not resend - same-host reconciliation is required" >&2
       exit 1
     fi
+    # A local adapter error does not prove it failed before Enter. Preserve
+    # prepared correlation unless the adapter supplies positive non-submission
+    # evidence through its normal verdict path below.
+    if [ "$TARGET_BACKEND" != remote ] && [ -n "$PENDING_REPLY_CORR" ]; then
+      fm_pending_reply_mark_delivery_unknown "$STATE" "$PENDING_REPLY_CORR" || true
+      echo "error: text delivery to $T is unknown ($TARGET_BACKEND send failed); do not resend - pending-reply reconciliation is required" >&2
+      exit 1
+    fi
     if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
       fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
     fi
@@ -557,11 +565,20 @@ else
       echo "error: text not sent to $T ($TARGET_BACKEND send failed; tried $RESOLUTION_TRIED)" >&2
       exit 1
       ;;
-    *)
+    pending)
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
-      echo "error: text not submitted to $T (delivery unconfirmed; verdict=${verdict:-unknown}; tried $RESOLUTION_TRIED)" >&2
+      echo "error: text not submitted to $T (delivery unconfirmed; verdict=$verdict; tried $RESOLUTION_TRIED)" >&2
+      exit 1
+      ;;
+    *)
+      # Unknown, unproven, empty-output, and future verdicts cannot prove that
+      # Enter was swallowed. Keep the attempted marker for reconciliation.
+      if [ -n "$PENDING_REPLY_CORR" ]; then
+        fm_pending_reply_mark_delivery_unknown "$STATE" "$PENDING_REPLY_CORR" || true
+      fi
+      echo "error: text delivery to $T is unconfirmed (verdict=${verdict:-unknown}; tried $RESOLUTION_TRIED); do not resend - reconcile delivery first" >&2
       exit 1
       ;;
   esac
