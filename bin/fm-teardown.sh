@@ -564,7 +564,11 @@ remote_secondmate_teardown() {
   remote_root=$(fm_meta_get "$META" remote_root)
   remote_home=$(fm_meta_get "$META" home)
   [ -n "$remote_root" ] && [ -n "$remote_home" ] || { echo "REFUSED: remote secondmate metadata is incomplete" >&2; return 1; }
-  receipt=$(printf '%s\0' "$ID" "$remote_host" "$remote_root" "$remote_home" | od -An -v -tx1 | tr -d ' \n') || return 1
+  if ! receipt=$(set -o pipefail; printf '%s\0' "$ID" "$remote_host" "$remote_root" "$remote_home" | od -An -v -tx1 | tr -d ' \n') \
+    || [ -z "$receipt" ]; then
+    echo "error: remote retirement identity encoding failed; preserving local records" >&2
+    return 1
+  fi
   if ! secondmate_registry_line_for_id "$SECONDMATE_REG" "$ID"; then
     # Missing, malformed, duplicate, and unreadable are distinct. Only proven
     # absence plus this exact task/route's completion receipt permits retry.
