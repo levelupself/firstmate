@@ -504,8 +504,11 @@ remote_pending_replies_cleanup() {
     for rec in ./*; do
       [ -e "$rec" ] || [ -L "$rec" ] || continue
       [ -f "$rec" ] && [ ! -L "$rec" ] || exit 1
-      [ "$(fm_meta_get "$rec" task_id)" = "$ID" ] && rm -f -- "$rec"
+      if [ "$(fm_meta_get "$rec" task_id)" = "$ID" ]; then
+        rm -f -- "$rec" || exit 1
+      fi
     done
+    exit 0
   )
 }
 
@@ -585,12 +588,21 @@ remote_secondmate_teardown() {
   fi
   remote_pending_replies_cleanup \
     || { echo "error: remote pending-reply cleanup failed; preserving the local route for retry" >&2; return 1; }
-  tmp="$SECONDMATE_REG.tmp.$$"
-  grep -vE "^- $ID( |$)" "$SECONDMATE_REG" > "$tmp" || true
-  mv -f -- "$tmp" "$SECONDMATE_REG"
+  tmp=$(mktemp "$SECONDMATE_REG.tmp.XXXXXX") || {
+    echo "error: remote registry staging failed; preserving the local route for retry" >&2
+    return 1
+  }
+  # Unlike grep -v, awk returns success for a valid empty registry and reports
+  # read/write failures separately. Publish before consuming retry metadata.
+  if ! awk -v id="$ID" '$0 != "- " id && index($0, "- " id " ") != 1' "$SECONDMATE_REG" > "$tmp" \
+    || ! mv -f -- "$tmp" "$SECONDMATE_REG"; then
+    rm -f -- "$tmp" || true
+    echo "error: remote registry publication failed; preserving the local route for retry" >&2
+    return 1
+  fi
   status_retire_presentation_task "$STATE" "$ID" || return 1
   rm -f -- "$STATE/$ID.status" "$STATE/$ID.meta" "$STATE/$ID.turn-ended" \
-    "$STATE/$ID.turn-progress" "$STATE/.$ID.open-decisions-cursor"
+    "$STATE/$ID.turn-progress" "$STATE/.$ID.open-decisions-cursor" || return 1
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return 0
 }

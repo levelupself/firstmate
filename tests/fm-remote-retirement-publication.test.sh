@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Remote success must not consume local retry authority before publication.
+# Only transport and reply-source lifecycle are stubbed; no live endpoints run.
+set -u
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+TMP_ROOT=$(fm_test_tmproot fm-remote-retirement-publication)
+CODE="$TMP_ROOT/code"
+mkdir -p "$CODE"
+cp -R "$ROOT/bin" "$CODE/bin"
+cat > "$CODE/bin/fm-guard.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+cat > "$CODE/bin/fm-procevent-remote-reply.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/reply.log"
+exit 0
+SH
+cat > "$CODE/bin/fm-on.sh" <<'SH'
+#!/usr/bin/env bash
+# Repeated remote retire is idempotent, including after local publication fails.
+printf '%s\n' "$*" >> "$FM_HOME/remote.log"
+touch "$FM_HOME/remote-retired"
+exit 0
+SH
+chmod +x "$CODE/bin/fm-guard.sh" "$CODE/bin/fm-procevent-remote-reply.sh" "$CODE/bin/fm-on.sh"
+
+# Delegate injected failures to real utilities so the failure is an I/O error,
+# rather than relying on permission bits (which root test runners can bypass).
+FAKEBIN="$TMP_ROOT/fakebin"
+mkdir -p "$FAKEBIN"
+export U21_REAL_RM U21_REAL_MV U21_REAL_GREP U21_REAL_AWK U21_REAL_MKTEMP
+U21_REAL_RM=$(command -v rm)
+U21_REAL_MV=$(command -v mv)
+U21_REAL_GREP=$(command -v grep)
+U21_REAL_AWK=$(command -v awk)
+U21_REAL_MKTEMP=$(command -v mktemp)
+cat > "$FAKEBIN/rm" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "${U21_FAULT:-}" = remove ] && [ "$arg" = ./a-retiring ]; then
+    touch "$FM_HOME/injected"
+    exec "$U21_REAL_RM" -f -- "$FM_HOME/refuse-remove-directory"
+  fi
+done
+exec "$U21_REAL_RM" "$@"
+SH
+cat > "$FAKEBIN/mv" <<'SH'
+#!/usr/bin/env bash
+if [ "${U21_FAULT:-}" = rename ] && [ "${*: -1}" = "$FM_HOME/data/secondmates.md" ]; then
+  touch "$FM_HOME/injected"
+  exec "$U21_REAL_MV" "$@" "$FM_HOME/not-a-directory/registry"
+fi
+exec "$U21_REAL_MV" "$@"
+SH
+for utility in grep awk; do
+  cat > "$FAKEBIN/$utility" <<'SH'
+#!/usr/bin/env bash
+utility=${0##*/}
+case "$utility" in grep) real=$U21_REAL_GREP ;; awk) real=$U21_REAL_AWK ;; esac
+if [ "${U21_FAULT:-}" = read ] && [ "${*: -1}" = "$FM_HOME/data/secondmates.md" ]; then
+  touch "$FM_HOME/injected"
+  exec "$real" "$@" "$FM_HOME/missing-registry"
+fi
+exec "$real" "$@"
+SH
+done
+cat > "$FAKEBIN/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "${U21_FAULT:-}:${*: -1}" in
+  stage:"$FM_HOME/data/secondmates.md.tmp."*)
+    touch "$FM_HOME/injected"
+    exec "$U21_REAL_MKTEMP" "$FM_HOME/not-a-directory/registry.XXXXXX"
+    ;;
+esac
+exec "$U21_REAL_MKTEMP" "$@"
+SH
+chmod +x "$FAKEBIN/"*
+
+make_case() {
+  CASE="$TMP_ROOT/$1"
+  mkdir -p "$CASE/data" "$CASE/state/pending-replies" "$CASE/config" "$CASE/refuse-remove-directory"
+  printf 'keep\n' > "$CASE/refuse-remove-directory/child"
+  printf 'file\n' > "$CASE/not-a-directory"
+  printf '%s\n' '- ios - remote domain (host: remote-mac; root: /remote/root; home: /remote/home; scope: test; projects: alpha; added 2026-12-14)' \
+    > "$CASE/data/secondmates.md"
+  printf 'kind=secondmate\nremote_host=remote-mac\nremote_root=/remote/root\nhome=/remote/home\n' > "$CASE/state/ios.meta"
+  cp "$CASE/state/ios.meta" "$CASE/original.meta"
+  cp "$CASE/data/secondmates.md" "$CASE/original.registry"
+}
+
+run_teardown() {
+  RC=0
+  PATH="$FAKEBIN:$PATH" FM_HOME="$CASE" FM_ROOT_OVERRIDE="$CODE" U21_FAULT=${1:-} \
+    "$CODE/bin/fm-teardown.sh" ios > "$CASE/output" 2>&1 || RC=$?
+}
+
+assert_retired() {
+  [ "$RC" -eq 0 ] || fail "retirement failed: $(cat "$CASE/output")"
+  assert_absent "$CASE/state/ios.meta" 'successful retirement retained metadata'
+  assert_no_grep '^- ios ' "$CASE/data/secondmates.md" 'successful retirement retained route'
+}
+
+test_unrelated_last() {
+  make_case unrelated-last
+  printf 'task_id=ios\nphase=resolved\n' > "$CASE/state/pending-replies/a-retiring"
+  printf 'task_id=sibling\nphase=resolved\n' > "$CASE/state/pending-replies/z-sibling"
+  cp "$CASE/state/pending-replies/z-sibling" "$CASE/sibling.before"
+  run_teardown
+  assert_retired
+  cmp -s "$CASE/sibling.before" "$CASE/state/pending-replies/z-sibling" || fail 'unrelated final reply changed'
+  assert_absent "$CASE/state/pending-replies/a-retiring" 'retiring reply survived'
+  pass 'unrelated lexically last pending reply survives successful retirement'
+}
+
+test_failure_retry() {
+  local fault=$1
+  make_case "$fault"
+  if [ "$fault" = remove ]; then
+    printf 'task_id=ios\nphase=resolved\n' > "$CASE/state/pending-replies/a-retiring"
+    printf 'task_id=ios\nphase=resolved\n' > "$CASE/state/pending-replies/z-retiring"
+  fi
+  run_teardown "$fault"
+  assert_present "$CASE/remote-retired" "$fault: failure did not occur after remote success"
+  [ "$RC" -ne 0 ] || fail "$fault: retirement falsely reported success"
+  assert_present "$CASE/injected" "$fault: intended I/O failure was not exercised"
+  cmp -s "$CASE/original.meta" "$CASE/state/ios.meta" || fail "$fault: retry metadata changed or vanished"
+  cmp -s "$CASE/original.registry" "$CASE/data/secondmates.md" || fail "$fault: route changed or vanished"
+  if [ "$fault" = remove ]; then
+    assert_present "$CASE/state/pending-replies/a-retiring" 'failed removal consumed pending reply'
+  fi
+  run_teardown
+  assert_retired
+  [ "$(wc -l < "$CASE/remote.log" | tr -d ' ')" = 2 ] || fail "$fault: retry did not reach same remote route"
+  pass "$fault failure preserves route and metadata for a successful identical retry"
+}
+
+test_empty_registry() {
+  make_case empty-registry
+  run_teardown
+  assert_retired
+  [ ! -s "$CASE/data/secondmates.md" ] || fail 'last route did not produce an empty registry'
+  pass 'removing the final route publishes an empty registry successfully'
+}
+
+failures=0
+(test_unrelated_last) || failures=$((failures + 1))
+for fault in remove read rename stage; do
+  (test_failure_retry "$fault") || failures=$((failures + 1))
+done
+(test_empty_registry) || failures=$((failures + 1))
+[ "$failures" -eq 0 ] || { printf '%s cases failed\n' "$failures"; exit 1; }
+printf 'ALL TESTS PASSED (6 cases)\n'
