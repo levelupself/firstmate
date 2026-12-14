@@ -819,7 +819,7 @@ fm_busy_cursor_turn_state() {  # <transcript>
         ws(); c = substr(line, p, 1)
         if (c == "\"") return string()
         if (c == "{") return object(depth)
-        if (c == "[") { kind = "array"; value = ""; return array(depth) }
+        if (c == "[") { if (!array(depth)) return 0; kind = "array"; value = ""; return 1 }
         if (c == "-" || c ~ /^[0-9]$/) return number()
         word = substr(line, p)
         if (substr(word, 1, 4) == "true" || substr(word, 1, 4) == "null") { p += 4; kind = "literal"; value = ""; return 1 }
