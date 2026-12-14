@@ -4127,11 +4127,6 @@ test_registration_writers_serialize_publication
 test_delayed_publication_rollback_preserves_replacement
 test_registration_and_cleanup_serialize
 
-if [ "${1:-}" = --pr-branch ]; then
-  test_pr_branch_recording_is_exact_optional_and_replaced
-  exit 0
-fi
-
 test_parser_matrix
 test_landing_evidence_and_registration
 
