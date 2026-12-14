@@ -140,7 +140,7 @@ function readOperation(call) {
   // A dynamic/invalid explicit directory must never fall back to launch cwd.
   const directory = args.workdir ?? args.cwd
   if (directory != null && (typeof directory !== 'string' || !directory || /[$`\\]/.test(directory))) return null
-  if (name === 'read_file') return {paths:[args.path || args.file_path].filter(p=>typeof p === 'string'),whole:false,directory}
+  if (name === 'read_file') return {paths:[args.path || args.file_path].filter(p=>typeof p === 'string').map(file=>({file,expandTilde:false})),whole:false,directory}
   if (!SHELL_READ_TOOLS.has(name)) return null
   if (args.command != null && args.cmd != null && args.command !== args.cmd) return null
   let command = args.command ?? args.cmd, words
@@ -149,20 +149,21 @@ function readOperation(call) {
     if (/^(bash|sh|zsh|dash)$/.test(path.basename(command[0])) && /^-[a-z]*c[a-z]*$/.test(command[1] || '')) {
       if (command.length !== 3) return null
       command = command[2]
-    } else words = [...command]
+    } else words = command.map(file=>({file,expandTilde:false}))
   }
   if (!words) {
     if (typeof command !== 'string' || !command || /[;|&<>`$\\\n]/.test(command)) return null
     const tokens = command.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) || []
     if (tokens.join(' ').replace(/\s+/g,' ') !== command.trim().replace(/\s+/g,' ')) return null
-    words = tokens.map(t=>t.replace(/^(['"])(.*)\1$/, '$2'))
+    // Only a shell's unquoted leading tilde expands; argv/read_file are literal.
+    words = tokens.map(t=>({file:t.replace(/^(['"])(.*)\1$/, '$2'),expandTilde:t.startsWith('~/')}))
   }
-  const tool = words.shift()
-  if (['head','tail'].includes(tool) && words[0] === '-n' && /^\d+$/.test(words[1] || '')) words.splice(0,2)
-  else if (tool === 'sed' && words[0] === '-n' && /^\d+(?:,\d+)?p$/.test(words[1] || '')) words.splice(0,2)
+  const tool = words.shift()?.file
+  if (['head','tail'].includes(tool) && words[0]?.file === '-n' && /^\d+$/.test(words[1]?.file || '')) words.splice(0,2)
+  else if (tool === 'sed' && words[0]?.file === '-n' && /^\d+(?:,\d+)?p$/.test(words[1]?.file || '')) words.splice(0,2)
   else if (tool !== 'cat' && !['head','tail'].includes(tool)) return null
-  if (words[0] === '--') words.shift()
-  if (!words.length || words.some(w=>!w || w.startsWith('-') || /[*?\[\]{}$`\\]/.test(w))) return null
+  if (words[0]?.file === '--') words.shift()
+  if (!words.length || words.some(({file})=>!file || file.startsWith('-') || /[*?\[\]{}$`\\]/.test(file))) return null
   return {paths:words,whole:tool === 'cat' && words.length === 1,directory}
 }
 function parseLog(record) {
@@ -213,12 +214,12 @@ function parseLog(record) {
     const result = outputs.get(call.id)
     if (!operation || !result?.finished || result.failed || !result.text.trim()) continue
     const seen = new Set()
-    for (const candidate of operation.paths) {
+    for (const {file:candidate,expandTilde} of operation.paths) {
       if (!/(?:^|\/)skills\/[^/]+\/SKILL\.md$/.test(candidate)) continue
       let file = candidate
       if (file.includes('$') || file.includes('\\')) continue
       const directory = operation.directory == null ? call.cwd : path.resolve(call.cwd,operation.directory)
-      file = file.startsWith('~/') ? path.join(os.homedir(),file.slice(2)) : path.resolve(directory,file)
+      file = expandTilde && file.startsWith('~/') ? path.join(os.homedir(),file.slice(2)) : path.resolve(directory,file)
       if (seen.has(file)) continue
       seen.add(file)
       events.push({skill:path.basename(path.dirname(file)),source:'implicit',turn:call.turn,at_utc:call.at,log_offset:`${call.offset}:read:${seen.size}`,file,call_id:call.id,whole:operation.whole})
