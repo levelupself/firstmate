@@ -6,6 +6,8 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-codeburn-sessions)
+node "$ROOT/tests/fm-codeburn-sessions-races.mjs" run "$ROOT/bin/fm-codeburn-sessions.mjs" "$TMP_ROOT/races" \
+  || fail 'controlled abandoned-lock recovery races'
 export FM_HOME="$TMP_ROOT/home"
 export CODEX_HOME="$TMP_ROOT/codex"
 export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude"
