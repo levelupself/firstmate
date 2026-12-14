@@ -595,7 +595,8 @@ test_alias_definitions_invalidate_signal_proofs() {
     $'shopt -s expand_aliases\nalias stop=\'kill "$PPID"\'\nstop' \
     $'shopt -s expand_aliases\ntrue && alias overwrite=\'printf -v pid %s "$PPID"\'\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
     $'shopt -s expand_aliases\n{ builtin alias overwrite=\'printf -v pid %s "$PPID"\'; }\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
-    $'shopt -s expand_aliases\nalias "$definition"\nsleep 60 & pid=$!\noverwrite\nkill "$pid"'; do
+    $'shopt -s expand_aliases\nalias "$definition"\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
+    $'shopt -s expand_aliases\nalias overwrite=\'printf -v pid %s "$PPID"\'\nsleep 60 & pid=$!\noverwrite\nk$\'\\151\'ll "$pid"'; do
     actual=$(check "$cmd")
     if [ "$actual" != "2 signal-unprovable-target" ]; then
       printf 'alias regression: %s: expected denial, got %s\n' "$cmd" "$actual" >&2
