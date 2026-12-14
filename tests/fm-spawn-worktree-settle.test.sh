@@ -62,11 +62,48 @@ case "${1:-}" in
       *) printf 'firstmate\n' ;;
     esac
     exit 0 ;;
-  list-windows) exit 0 ;;
-  has-session|new-session|new-window|kill-window) exit 0 ;;
+  list-windows)
+    if [ -f "$0.endpoint" ]; then
+      case "$*" in
+        *'#{window_id}'*) cut -f1 "$0.endpoint" ;;
+        *) cut -f2 "$0.endpoint" ;;
+      esac
+    fi
+    exit 0 ;;
+  new-window)
+    name=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in -n) name=$2; shift 2 ;; *) shift ;; esac
+    done
+    printf '@101\t%s\n' "$name" > "$0.endpoint"
+    printf '@101\n'
+    exit 0 ;;
+  kill-window)
+    target=${3:-}
+    printf 'kill %s\n' "$target" >> "$0.lifecycle"
+    [ "${FM_FAKE_CLOSE_FAIL:-0}" = 0 ] || exit 1
+    if [ -f "$0.endpoint" ]; then
+      IFS=$'\t' read -r wid name < "$0.endpoint"
+      case "$target" in
+        "$wid"|"=firstmate:=$name") rm -f "$0.endpoint" ;;
+      esac
+    fi
+    exit 0 ;;
+  has-session|new-session) exit 0 ;;
   # Every sent line is recorded, so a case can prove a launch command was never
   # issued. fm_fake_pane_shell (tests/lib.sh) supplies the pane's own shell.
-  send-keys) printf '%s\n' "$*" >> "${FM_FAKE_SENDLOG:?FM_FAKE_SENDLOG unset}"; exit 0 ;;
+  send-keys)
+    case "${4:-}" in
+      pwd\ *)
+        if [ "${FM_FAKE_REPLACE_ENDPOINT:-0}" = 1 ]; then
+          # The original endpoint disappears before abort; a different window
+          # takes its name. Cleanup must use the creation-returned ID.
+          name=$(cut -f2 "$0.endpoint")
+          printf '@202\t%s\n' "$name" > "$0.endpoint"
+        fi
+        ;;
+    esac
+    printf '%s\n' "$*" >> "${FM_FAKE_SENDLOG:?FM_FAKE_SENDLOG unset}"; exit 0 ;;
 esac
 exit 0
 SH
@@ -170,6 +207,7 @@ run_settle_spawn() {
     FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_PANE_STALE="$STALE_DIR" \
     FM_FAKE_PANE_STALE_READS="$STALE_READS" FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
     FM_FAKE_SHELL_CWD="$SHELL_CWD" FM_FAKE_SENDLOG="$SENDLOG" \
+    FM_FAKE_LEASE_PATH="$WT_DIR" FM_FAKE_TREEHOUSE_LOG="$FAKEBIN_DIR/tmux.lifecycle" \
     PATH="$FAKEBIN_DIR:$PATH" \
     "$SPAWN" "$id" "$PROJ_DIR" --mode no-mistakes --yolo off 2>&1
 }
@@ -261,6 +299,24 @@ test_unentered_worktree_launches_nothing_and_records_nothing() {
   assert_no_grep codex "$SENDLOG" \
     "an agent launch was sent to the pane despite the shell never entering a worktree"
   assert_no_probe_artifacts "$id" "a refused spawn"
+  assert_absent "$FAKEBIN_DIR/tmux.endpoint" \
+    "a failed fresh spawn left its unrecorded endpoint behind"
+  assert_grep 'kill @101' "$FAKEBIN_DIR/tmux.lifecycle" \
+    "abort did not retire the exact creation-returned window ID"
+  local killed returned
+  killed=$(awk '/^kill / { print NR; exit }' "$FAKEBIN_DIR/tmux.lifecycle")
+  returned=$(awk '/^return / { print NR; exit }' "$FAKEBIN_DIR/tmux.lifecycle")
+  [ -n "$returned" ] && [ "$killed" -lt "$returned" ] \
+    || fail "the copy was returned before endpoint cleanup"
+
+  SHELL_CWD=$WT_DIR
+  out=$(run_settle_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "an identical repaired retry should succeed: $out"
+  assert_grep "worktree=$WT_DIR" "$HOME_DIR/state/$id.meta" \
+    "the repaired retry did not publish its copy"
+  assert_grep '@101' "$FAKEBIN_DIR/tmux.endpoint" \
+    "successful publication removed the live endpoint"
   pass "a pane reporting a worktree its shell never entered launches no agent and records no worktree"
 }
 
@@ -329,11 +385,46 @@ test_a_late_probe_leaves_no_answer_file_behind() {
   pass "a probe that runs after the spawn has decided leaves no answer file behind"
 }
 
+# A name is never ownership: a new window can claim it after creation.
+test_abort_preserves_a_same_named_replacement() {
+  local rec id out status
+  id=settle-replaced-z7
+  rec=$(make_settle_case settle-replaced "$id" 0 project)
+  read_settle_record "$rec"
+  out=$(FM_FAKE_REPLACE_ENDPOINT=1 run_settle_spawn "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "replacement case did not reach the cwd refusal: $out"
+  assert_absent "$HOME_DIR/state/$id.meta" "refused replacement case published metadata"
+  assert_no_grep codex "$SENDLOG" "refused replacement case launched an agent"
+  assert_grep '@202' "$FAKEBIN_DIR/tmux.endpoint" "abort killed the unrelated same-named replacement"
+  assert_grep 'kill @101' "$FAKEBIN_DIR/tmux.lifecycle" "abort did not use the creation-returned ID"
+  assert_no_grep 'kill .*fm-' "$FAKEBIN_DIR/tmux.lifecycle" "abort used a reusable window name"
+  pass "abort preserves a different window that takes the original name"
+}
+
+# Returning a copy can terminate its occupants, so an unsuccessful endpoint
+# removal must leave the lease available for deliberate recovery.
+test_failed_endpoint_cleanup_retains_the_lease() {
+  local rec id out status
+  id=settle-close-failed-z8
+  rec=$(make_settle_case settle-close-failed "$id" 0 project)
+  read_settle_record "$rec"
+  out=$(FM_FAKE_CLOSE_FAIL=1 run_settle_spawn "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "close failure case did not refuse: $out"
+  assert_grep '@101' "$FAKEBIN_DIR/tmux.endpoint" "fixture did not preserve the unclosed endpoint"
+  assert_no_grep '^return ' "$FAKEBIN_DIR/tmux.lifecycle" "copy returned while its endpoint survived"
+  assert_contains "$out" 'retaining the pool lease' "cleanup failure did not explain the retained copy"
+  pass "an unclosed fresh endpoint retains its lease for recovery"
+}
+
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_sleep
 test_unentered_worktree_launches_nothing_and_records_nothing
 test_recorded_worktree_is_the_shell_own_cwd
 test_probe_survives_an_apostrophe_in_the_state_path
 test_a_late_probe_leaves_no_answer_file_behind
+test_abort_preserves_a_same_named_replacement
+test_failed_endpoint_cleanup_retains_the_lease
 
 echo "# all fm-spawn-worktree-settle tests passed"
