@@ -30,12 +30,13 @@ chmod +x "$CODE/bin/fm-guard.sh" "$CODE/bin/fm-procevent-remote-reply.sh" "$CODE
 # rather than relying on permission bits (which root test runners can bypass).
 FAKEBIN="$TMP_ROOT/fakebin"
 mkdir -p "$FAKEBIN"
-export U21_REAL_RM U21_REAL_MV U21_REAL_GREP U21_REAL_AWK U21_REAL_MKTEMP
+export U21_REAL_RM U21_REAL_MV U21_REAL_GREP U21_REAL_AWK U21_REAL_MKTEMP U21_REAL_OD
 U21_REAL_RM=$(command -v rm)
 U21_REAL_MV=$(command -v mv)
 U21_REAL_GREP=$(command -v grep)
 U21_REAL_AWK=$(command -v awk)
 U21_REAL_MKTEMP=$(command -v mktemp)
+U21_REAL_OD=$(command -v od)
 cat > "$FAKEBIN/rm" <<'SH'
 #!/usr/bin/env bash
 for arg in "$@"; do
@@ -85,6 +86,14 @@ case "${U21_FAULT:-}:${*: -1}" in
     ;;
 esac
 exec "$U21_REAL_MKTEMP" "$@"
+SH
+cat > "$FAKEBIN/od" <<'SH'
+#!/usr/bin/env bash
+if [ "${U21_FAULT:-}" = receipt-encode ]; then
+  touch "$FM_HOME/injected"
+  exit 1
+fi
+exec "$U21_REAL_OD" "$@"
 SH
 chmod +x "$FAKEBIN/"*
 
@@ -227,7 +236,19 @@ test_finalization_refuses_changed_identity() {
   pass "$change: remote finalization refuses changed or unavailable retry authority"
 }
 
+test_receipt_encoding_failure() {
+  make_case receipt-encode
+  : > "$CASE/data/secondmates.md"
+  run_teardown receipt-encode
+  assert_present "$CASE/injected" 'receipt encoding failure was not exercised'
+  [ "$RC" -ne 0 ] || fail 'receipt encoding failure authorized local cleanup without a receipt'
+  cmp -s "$CASE/original.meta" "$CASE/state/ios.meta" || fail 'receipt encoding failure consumed task identity'
+  assert_absent "$CASE/remote.log" 'receipt encoding failure contacted a remote'
+  pass 'receipt encoding failure cannot authorize finalization without a receipt'
+}
+
 failures=0
+(test_receipt_encoding_failure) || failures=$((failures + 1))
 (test_unrelated_last) || failures=$((failures + 1))
 for fault in remove read rename stage; do
   (test_failure_retry "$fault") || failures=$((failures + 1))
@@ -241,4 +262,4 @@ for change in host root home receipt replacement duplicate malformed unavailable
   (test_finalization_refuses_changed_identity "$change") || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || { printf '%s cases failed\n' "$failures"; exit 1; }
-printf 'ALL TESTS PASSED (18 cases)\n'
+printf 'ALL TESTS PASSED (19 cases)\n'
