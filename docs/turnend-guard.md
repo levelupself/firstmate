@@ -151,7 +151,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Installation refuses before writing unless `python3` with `tomllib` and `jq` are available.
 - If `jq` is removed after installation, the hook remains silent and exits 0, turn-end wakes stop, and Kimi crews fall back to idle detection.
 - Unreadable hook input remains fail-open.
-- No harness adapter uses a shell ampersand to manufacture supervision.
+- Adapter-owned asynchronous children follow the [recorded-child ownership, wait, and retirement rule](watcher-continuity.md#actionable-wake-ordering); model-issued fire-and-forget supervision remains forbidden.
 
 ## Regression coverage
 
