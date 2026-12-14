@@ -141,11 +141,13 @@ try {
     assert.equal(counts.calls,size*4,'the operation counter must observe every parsed call')
     assert.ok(counts.turnReads<=counts.calls*8,
       `whole-history candidate scan: ${counts.turnReads} turn reads for ${counts.calls} calls and ${size} loads`)
+    assert.ok(counts.inputReads<=counts.calls*8,'use matching must visit only bounded candidate windows')
     if(!description) assert.equal(counts.inputReads,0,'no use candidates should be inspected without description terms')
     assert.deepEqual(counted(),{turnReads:0,inputReads:0,calls:0},'unchanged input must skip the fold')
     const before=JSON.stringify(events())
     captureSkills(options,[],true)
     assert.equal(JSON.stringify(events()),before,'rescan and incremental output must agree')
+    console.log(`PASS: ${size} loads, ${counts.calls} calls, ${description?'observed terms':'no terms'}: ${counts.turnReads} turn reads, ${counts.inputReads} candidate input reads`)
   }
 
   // The final unmatched load stays unknown until a +3 call supplies use or a

@@ -161,9 +161,43 @@ function parseLog(record) {
   }
   return {events,calls,outputs,lastTurn:Math.max(1,turn)}
 }
+function useMatcher(calls, provider) {
+  let turns
+  return (event, terms) => {
+    if (!terms.length) return false
+    if (!turns) {
+      turns = new Map()
+      // Parsing preserves byte order within each turn. Index once per fold,
+      // including when several events share a turn with many earlier calls.
+      for (const call of calls) {
+        const turn = call.turn
+        if (!turns.has(turn)) turns.set(turn, [])
+        turns.get(turn).push({call, byte:Number(call.offset.split(':')[0])})
+      }
+    }
+    const byte = Number(event.log_offset.split(':')[0])
+    for (let turn = event.turn; turn <= event.turn+3; turn++) {
+      const window = turns.get(turn) || []
+      let lo = 0, hi = window.length
+      // All calls in the load's own record are excluded, even later blocks.
+      while (lo < hi) {
+        const mid = lo + Math.floor((hi-lo)/2)
+        if (window[mid].byte <= byte) lo = mid+1
+        else hi = mid
+      }
+      for (let i = lo; i < window.length; i++) {
+        const c = window[i].call
+        if (!['read','search'].includes(classifyTool(provider,c.name.split('.').at(-1),c.input)) && c.name !== 'Skill' &&
+          terms.some(t=>JSON.stringify(c.input).toLowerCase().includes(t))) return true
+      }
+    }
+    return false
+  }
+}
 function foldRecord(record, options, inventory, projectRoots, cutoff) {
   const parsed = parseLog(record)
   if (!parsed) return null
+  const matchesUse = useMatcher(parsed.calls, record.provider)
   return parsed.events.filter(e=>!cutoff || (e.at_utc && Date.parse(e.at_utc) >= Date.parse(cutoff))).map(event=>{
     const candidates = inventory.filter(s=>s.skill === event.skill)
     const contextual = candidates.filter(s=>inside(record.cwd,s.file))
@@ -176,8 +210,7 @@ function foldRecord(record, options, inventory, projectRoots, cutoff) {
       (event.source === 'explicit' || event.whole) && /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(output.text) ? output.text : null
     const description = observed?.match(/^description:\s*([^\n]*(?:\n[ \t]+[^\n]*)*)/m)?.[1] || ''
     const terms = [...new Set(description.toLowerCase().match(/[a-z][a-z0-9_-]{3,}/g) || [])].filter(t=>!['this','that','with','from','before','after','when','skill','skills','execute','agent','only','load'].includes(t))
-    const future = parsed.calls.filter(c=>c.turn >= event.turn && c.turn <= event.turn+3 && Number(c.offset.split(':')[0]) > Number(event.log_offset.split(':')[0]))
-    const match = future.some(c=>!['read','search'].includes(classifyTool(record.provider,c.name.split('.').at(-1),c.input)) && c.name !== 'Skill' && terms.some(t=>JSON.stringify(c.input).toLowerCase().includes(t)))
+    const match = matchesUse(event, terms)
     return {...event, session_id:`${record.provider}:${record.id}`, evidence:`${record.file}#byte=${event.log_offset}`,scope:skill?.scope || 'local',scope_resolved:Boolean(skill),skill_sha:observed ? crypto.createHash('sha256').update(observed).digest('hex').slice(0,12) : null,
       followed_by_use:terms.length ? match ? true : parsed.lastTurn > event.turn+3 ? false : null : null,
       file:undefined,call_id:undefined,whole:undefined}
