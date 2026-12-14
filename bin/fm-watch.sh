@@ -47,8 +47,8 @@
 #                          while the file itself keeps changing within
 #                          STALE_ESCALATE_SECS (long_run_alive). A busy pane
 #                          whose latest status line declares a park
-#                          (paused: or captain-held:) takes the declared-pause
-#                          cadence instead of the wedge timer (busy_park_check).
+#                          (paused: or captain-held:) uses busy_park_check to
+#                          reconcile the pause cadence with current work.
 #   check: <script>: <out> authenticated check output, always actionable
 #   check: process-event result captured: <keys>
 #                          a durably captured process-to-event result is queued
@@ -397,17 +397,15 @@ long_run_alive() {  # <task>
 # (missing, or quiet for how long) so the triage log tells a mis-declared worker
 # from an undeclared one; the wake reason itself is unchanged.
 # A busy pane whose latest status line declares a park (paused: or
-# captain-held:) is waiting in-turn on something it named, so it takes the same
-# bounded pause cadence as an idle park (busy_park_check) instead of the wedge
-# ladder regardless of fresh tool progress, and sets BUSY_BOUND_PARKED=1 so the
-# caller keeps that cadence's tracking rather than clearing it as an ordinary
-# busy pane.
+# captain-held:) takes the bounded pause cadence only while busy_park_check's
+# authoritative reconciliation permits it. Fresh tool progress alone does not
+# cancel a genuine wait. BUSY_BOUND_PARKED=1 preserves that cadence's tracking.
 busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-count-file> <hash>
   local win=$1 task=$2 busy=$3 ssf=$4 ewf=$5 h=$6 label
   BUSY_BOUND_PARKED=0
-  if [ "$busy" -eq 0 ] && status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")"; then
+  if [ "$busy" -eq 0 ] && status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")" \
+    && busy_park_check "$win" "$task" "$h"; then
     BUSY_BOUND_PARKED=1
-    busy_park_check "$win" "$task" "$h"
     return 0
   fi
   if [ "$busy" -eq 0 ] && busy_turn_over_age "$task"; then
@@ -470,14 +468,20 @@ pause_resurface_due() {  # <window> <task>
 }
 
 # busy_park_check: a busy or unreadable pane under a declared park.
-# Normal mode takes handle_paused_stale exactly as an idle park does. In away mode
-# the daemon owns pause triage, so the watcher records no normal-mode pause
+# Normal mode reconciles through the same bounded classifier as an idle park;
+# positive current work clears obsolete pause state and returns 1 to let the
+# caller continue ordinary busy/capture review. In away mode the daemon owns
+# pause triage, so the watcher records no normal-mode pause
 # tracking and only hands off the plain stale identity once per recheck window,
 # throttled by the same .paused-resurfaced-<key> marker; either way the wedge
 # ladder is cleared, never advanced.
 busy_park_check() {  # <window> <task> <hash>
   local win=$1 task=$2 h=$3 key
   if ! afk_present; then
+    if [ "$(pause_state_class "$win" "$task")" != paused ]; then
+      clear_pause_state "$win"
+      return 1
+    fi
     handle_paused_stale "$win" "$task" "$h"
     return 0
   fi
@@ -499,8 +503,8 @@ busy_park_check() {  # <window> <task> <hash>
 capture_failure_check() {  # <window> <task> <kind> <key>
   local win=$1 task=$2 kind=$3 key=$4 verdict since now reason fingerprint
   [ "$kind" != secondmate ] || return 0
-  if status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")"; then
-    busy_park_check "$win" "$task" capture-unavailable
+  if status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")" \
+    && busy_park_check "$win" "$task" capture-unavailable; then
     return 0
   fi
   verdict=$(fm_backend_agent_state "$(window_backend "$win")" "$win")
@@ -1132,8 +1136,9 @@ EOF
   # .last-check-cursor records the last attempted path in the ordered sweep;
   # .last-check starts CHECK_INTERVAL only after the whole sweep finishes.
   # Attempt at most one check per loop (bounded by CHECK_TIMEOUT and cleanup),
-  # then scan signals before delivering its already-enqueued result. This bounds
-  # aggregate check work between beacons/status scans even at CHECK_INTERVAL=0.
+  # then scan signals, panes and the heartbeat before delivering its already-
+  # enqueued result. This bounds check work between monitoring scans even at
+  # CHECK_INTERVAL=0.
   # Resume unfinished sweeps immediately, including after a one-shot restart.
   check_reason=
   check_sweep_pending=0
@@ -1271,8 +1276,6 @@ EOF
       triage_log "absorbed benign $reason"
     fi
   fi
-
-  [ -z "$check_reason" ] || wake "$check_reason"
 
   # Layer 1 backbone: pane staleness. Two consecutive identical hashes with no busy
   # signature means the crewmate finished, is waiting, or is wedged. Each distinct
@@ -1472,6 +1475,11 @@ EOF
       triage_log "absorbed heartbeat (no captain-relevant change)"
     fi
   fi
+
+  # The check result is already durable, so any monitoring wake above carries
+  # it through the same handling cycle. Recurrent checks must not exit before
+  # endpoint, declared-wait, wedge and heartbeat review get their turn.
+  [ -z "$check_reason" ] || wake "$check_reason"
 
   # Quiet partial sweeps still yield to every other responsibility above, but
   # need no terminal sleep between independently bounded check attempts.
