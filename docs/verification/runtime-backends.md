@@ -172,6 +172,30 @@ Valid cleanup removed only the exact task-bound target and left the control wind
 The metadata-only validation covers tmux, Herdr, Zellij, Orca, and cmux before backend dispatch.
 Claude, Codex, OpenCode, Pi, pi-signed, Grok, Kimi, Cursor, and Muse share that backend cleanup boundary; their harness-specific hook files, tokens, transcript bindings, and session-log sidecars are cleaned only after it, so no harness needs a separate endpoint parser.
 
+### Fresh spawn abort ownership
+
+Prepublication abort cleanup was verified on 2026-12-14 on Linux with a stateful tmux fixture and real Herdr 0.8.0, protocol 19.
+The current refresh commands are:
+
+```sh
+nice -n 19 bash tests/fm-spawn-worktree-settle.test.sh
+nice -n 19 bash tests/fm-spawn-abort-herdr-e2e.test.sh
+```
+
+Bounded observed output:
+
+```text
+ok - abort preserves a different window that takes the original name
+ok - an unclosed fresh endpoint retains its lease for recovery
+ok - real Herdr: cwd refusal removes the exact fresh pane without metadata or launch
+ok - real Herdr: repaired identical retry publishes and retains its new endpoint
+```
+
+The tmux fixture also verifies cleanup precedes copy return and an identical repaired retry succeeds.
+The Herdr regression uses real endpoint creation, shell cwd answers, and removal while its shim models failed pool entry and a stale reported cwd.
+Every real Herdr operation passes through `bin/fm-herdr-lab.sh`, and successful completion requires its unchanged-default-session tripwire.
+These checks exercise backend ownership independently of interactive harness rendering.
+
 ## Composer classification matrix
 
 The shared composer classifier (`bin/fm-composer-lib.sh`, `fm_composer_classify_screen`) owns every composer shape fleet-wide; each backend contributes only a capture and a capability descriptor.
