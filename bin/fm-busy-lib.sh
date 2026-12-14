@@ -508,14 +508,14 @@ fm_busy_muse_cache_session_log() {  # <state-dir> <id> <binding-id> <session-log
     printf 'namespace_day=%s\n' "$5"
     printf 'namespace_signature=%s\n' "$6"
   } > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f -- "$tmp" "$cache"
+  mv -f -- "$tmp" "$cache" || { rm -f -- "$tmp"; return 1; }
 }
 
 # fm_busy_muse_session_log: the one matching MAIN session log that did not
 # exist when fm-spawn created this pane's binding. Multiple candidates are
 # ambiguous and fail closed rather than guessing which pane owns either log.
 fm_busy_muse_session_log() {  # <state-dir> <id>
-  local root ws binding_id='' candidate selected='' cache namespace_day namespace_before namespace_after
+  local root ws binding_id='' current_binding candidate selected='' cache namespace_day namespace_before namespace_after
   root=$(fm_busy_muse_binding_field "$1" "$2" sessions_root) || return 1
   ws=$(fm_busy_muse_binding_field "$1" "$2" workspace_root) || return 1
   binding_id=$(fm_busy_muse_binding_field "$1" "$2" binding_id 2>/dev/null || true)
@@ -523,7 +523,7 @@ fm_busy_muse_session_log() {  # <state-dir> <id>
     printf '%s' "$cache"
     return 0
   fi
-  rm -f "$(fm_busy_muse_cache_path "$1" "$2")"
+  rm -f "$(fm_busy_muse_cache_path "$1" "$2")" 2>/dev/null || true
   namespace_day=$(fm_busy_muse_namespace_day "$root") || return 1
   namespace_before=$(fm_busy_muse_namespace_signature "$namespace_day") || return 1
   while IFS= read -r candidate; do
@@ -537,8 +537,13 @@ EOF
   [ -n "$selected" ] || return 1
   namespace_after=$(fm_busy_muse_namespace_signature "$namespace_day") || return 1
   [ "$namespace_before" = "$namespace_after" ] || return 1
+  # Cache storage is optional; source uniqueness and binding identity are not.
   fm_busy_muse_cache_session_log "$1" "$2" "$binding_id" "$selected" \
-    "$namespace_day" "$namespace_after" || return 1
+    "$namespace_day" "$namespace_after" 2>/dev/null || true
+  if [ -n "$binding_id" ]; then
+    current_binding=$(fm_busy_muse_binding_field "$1" "$2" binding_id) || return 1
+    [ "$current_binding" = "$binding_id" ] || return 1
+  fi
   printf '%s' "$selected"
 }
 

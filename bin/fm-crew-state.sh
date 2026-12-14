@@ -45,8 +45,10 @@
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log.
 #
-# Read-only and side-effect free. Always exits 0 on a successful read regardless
-# of state; exit 2 only on a usage error (no id).
+# Observes worker lifecycle without changing it. Muse reads may remove or
+# refresh the optional derived session-log cache; cache storage failures do not
+# invalidate verified source evidence. Always exits 0 on a successful read
+# regardless of state; exit 2 only on a usage error (no id).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
