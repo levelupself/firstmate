@@ -42,6 +42,11 @@
 # An In flight row with an armed poll does not authorize cleanup when the PR
 # is confirmed closed without merging: teardown refuses and retains the task
 # records rather than reporting completion for a poll that cannot finish.
+# Once a returned copy belongs to another task, an unresolved armed poll also
+# refuses records-only cleanup: there is no copy left for this task to return,
+# and keeping its records is not retirement. Initial early cleanup may return
+# its own copy while retaining the poll, but reports partial cleanup, never
+# task completion.
 # docs/architecture.md owns the rationale for independence from retained rows.
 # Tracked paths marked skip-worktree or assume-unchanged are treated as dirty
 # because those index flags hide changes
@@ -3052,6 +3057,10 @@ fi
 
 PRESERVE_PR_POLL=0
 backlog_refresh_reminder || exit 1
+if [ "$TEARDOWN_COPY_RECORDS_ONLY" = 1 ] && [ "$PRESERVE_PR_POLL" = 1 ]; then
+  echo "error: task $ID copy already returned but its armed merge poll remains unresolved; cleanup deferred with task records retained" >&2
+  exit 1
+fi
 
 # Every landed/discard-work refusal above has now passed (or --force skipped
 # them). Fix 1 and Fix 2 (see script header) run here, unconditionally on
@@ -3331,4 +3340,8 @@ META_LOCK_HELD=0
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
-echo "teardown $ID complete (window $T, worktree $WT)"
+if [ "$PRESERVE_PR_POLL" = 1 ]; then
+  echo "teardown $ID partial: cleanup deferred with task records retained under its armed merge poll (window $T, worktree $WT)"
+else
+  echo "teardown $ID complete (window $T, worktree $WT)"
+fi
