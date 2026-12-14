@@ -80,7 +80,7 @@ SH
 # run_send <fakebin> <home> <send-log> -- <fm-send args...>
 # Runs fm-send.sh with the stubs on PATH against the given home (which holds
 # state/<id>.meta). FM_ROOT_OVERRIDE points at the same non-repo home so
-# fm-guard's tangle check stays silent; guard noise goes to stderr (discarded).
+# fm-guard's tangle check stays silent; guard noise goes to stderr.
 # FM_SEND_SETTLE=0 keeps the run fast. Truncates the log first; returns fm-send's
 # exit code.
 run_send() {
@@ -284,7 +284,8 @@ test_unconfirmed_local_delivery_is_recoverable() {
   [ -f "$rec" ] || fail "unknown local delivery erased its pending-reply expectation"
   [ "$(fm_pending_reply_get "$rec" phase)" = delivery_unknown ] \
     || fail "unknown local delivery must use delivery_unknown recovery"
-  assert_grep '^attempted=[0-9]+$' "$marker" "unknown local delivery lost its attempted marker"
+  grep -Eq '^attempted=[0-9]+$' "$marker" \
+    || fail "unknown local delivery lost its attempted marker"
   [ -z "$(fm_pending_reply_get "$rec" delivered_epoch)" ] \
     || fail "unknown local delivery must not manufacture confirmation"
   assert_contains "$(cat "$err")" 'do not resend' "unknown delivery must advise against blind resend"
@@ -296,7 +297,9 @@ test_unconfirmed_local_delivery_is_recoverable() {
   [ -z "$(fm_pending_reply_get "$rec" recovery_attempted_epoch)" ] \
     || fail "unknown delivery must not automatically resend"
   [ "$(cat "$keys")" = Enter ] || fail "reconciliation retried submission"
-  assert_no_grep '^resolved.*key=answer' "$home/state/domain.status" "unknown delivery closed the answer decision"
+  if grep -Eq '^resolved.*key=answer' "$home/state/domain.status"; then
+    fail "unknown delivery closed the answer decision"
+  fi
   pass "fm-send: accepted local send with unreadable confirmation remains recoverable without resend or decision closure"
 }
 
