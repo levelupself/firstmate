@@ -1374,8 +1374,8 @@ test_spawn_relaunch_refuses_a_pane_outside_the_worktree() {
   pass "fm-spawn --relaunch: refuses to start a replacement outside the copy holding the work"
 }
 
-test_relaunch_requires_launch_submission
 test_relaunch_rejects_invalid_launch_syntax
+test_relaunch_requires_launch_submission
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_preserves_durable_task_metadata
 test_relaunch_serializes_concurrent_durable_metadata_publication
