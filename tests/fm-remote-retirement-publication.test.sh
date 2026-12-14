@@ -241,4 +241,4 @@ for change in host root home receipt replacement duplicate malformed unavailable
   (test_finalization_refuses_changed_identity "$change") || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || { printf '%s cases failed\n' "$failures"; exit 1; }
-printf 'ALL TESTS PASSED (18 cases)\n' 
+printf 'ALL TESTS PASSED (18 cases)\n'
