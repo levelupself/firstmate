@@ -743,6 +743,84 @@ EOF
   pass "the Muse session cache avoids rescans and refreshes safely across incarnations"
 }
 
+# Cache storage is optional; neither write nor rename failures may erase source
+# evidence. Block the temporary file with a directory so this also works as root.
+test_session_log_survives_cache_publication_failure() {
+  local dir state id root log verdict fakebin mode
+  for mode in create publish; do
+    dir="$TMP_ROOT/cache-failure-$mode"
+    state="$dir/state"
+    root="$dir/sessions"
+    id=cachefailure
+    mkdir -p "$state"
+    log=$(write_session_log "$root" 2026 08 05 current "$dir/ws" <<EOF
+$(muse_log_run_started current-run)
+EOF
+)
+    printf 'sessions_root=%s\nworkspace_root=%s\nbinding_id=cache-failure\n' \
+      "$root" "$dir/ws" > "$state/$id.muse-session"
+    fakebin=$(fm_fakebin "$dir/fake")
+    if [ "$mode" = create ]; then
+      mkdir "$state/$id.muse-session-current.tmp.$$"
+    else
+      cat > "$fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+      chmod +x "$fakebin/mv"
+    fi
+    verdict=$(PATH="$fakebin:$PATH" classify_muse "$state" "$id" 2>/dev/null)
+    [ "$verdict" = "busy muse-session-log" ] \
+      || fail "optional cache $mode failure discarded a verified open log: got '$verdict'"
+    muse_log_run_terminal current-run completed >> "$log"
+    verdict=$(PATH="$fakebin:$PATH" classify_muse "$state" "$id" 2>/dev/null)
+    [ "$verdict" = "idle muse-session-log" ] \
+      || fail "optional cache $mode failure discarded a verified settled log: got '$verdict'"
+
+    # Stale cache contents cannot rescue an ambiguous source namespace.
+    printf 'binding_id=retired\nsession_log=%s\n' "$log" > "$state/$id.muse-session-current"
+    write_session_log "$root" 2026 08 05 second "$dir/ws" >/dev/null <<EOF
+$(muse_log_run_started second-run)
+EOF
+    verdict=$(PATH="$fakebin:$PATH" classify_muse "$state" "$id" 2>/dev/null)
+    [ "$verdict" = "unknown muse-session-log" ] \
+      || fail "cache $mode failure accepted ambiguous source logs: got '$verdict'"
+  done
+  pass "verified Muse logs survive optional cache creation and publication failures"
+}
+
+# Change the binding during source discovery, before optional cache publication.
+test_session_log_rejects_binding_change_when_cache_unwritable() {
+  local dir state id root verdict fakebin real_node
+  dir="$TMP_ROOT/cache-binding-change"
+  state="$dir/state"
+  root="$dir/sessions"
+  id=changedbinding
+  mkdir -p "$state"
+  write_session_log "$root" 2026 08 05 current "$dir/ws" >/dev/null <<EOF
+$(muse_log_run_started current-run)
+EOF
+  printf 'sessions_root=%s\nworkspace_root=%s\nbinding_id=before\n' \
+    "$root" "$dir/ws" > "$state/$id.muse-session"
+  mkdir "$state/$id.muse-session-current.tmp.$$"
+  fakebin=$(fm_fakebin "$dir/fake")
+  real_node=$(command -v node)
+  cat > "$fakebin/node" <<'SH'
+#!/usr/bin/env bash
+printf 'sessions_root=%s\nworkspace_root=%s\nbinding_id=after\n' \
+  "$FM_TEST_MUSE_ROOT" "$FM_TEST_MUSE_WORKSPACE" > "$FM_TEST_MUSE_BINDING"
+exec "$FM_TEST_REAL_NODE" "$@"
+SH
+  chmod +x "$fakebin/node"
+  verdict=$(FM_TEST_REAL_NODE="$real_node" FM_TEST_MUSE_ROOT="$root" \
+    FM_TEST_MUSE_WORKSPACE="$dir/ws" FM_TEST_MUSE_BINDING="$state/$id.muse-session" \
+    PATH="$fakebin:$PATH" classify_muse "$state" "$id" 2>/dev/null)
+  assert_grep 'binding_id=after' "$state/$id.muse-session" "the binding never changed"
+  [ "$verdict" = "unknown muse-session-log" ] \
+    || fail "an unwritable cache hid a binding change: got '$verdict'"
+  pass "optional Muse caching still rejects a binding changed during discovery"
+}
+
 test_cached_session_revalidates_after_namespace_change() {
   local dir state id root second_log verdict today year month day
   dir="$TMP_ROOT/cache-ambiguity"
@@ -919,6 +997,8 @@ test_binding_selects_the_matching_main_log
 test_workspace_binding_treats_glob_characters_literally
 test_binding_excludes_preexisting_log_when_mtimes_tie
 test_session_log_cache_reuses_and_refreshes_binding
+test_session_log_survives_cache_publication_failure
+test_session_log_rejects_binding_change_when_cache_unwritable
 test_cached_session_revalidates_after_namespace_change
 test_subagent_logs_are_excluded
 test_missing_and_unreadable_bindings_are_unknown_never_idle
