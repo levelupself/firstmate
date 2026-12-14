@@ -2686,11 +2686,11 @@ SH
   chmod +x "$CF_DIR/fakebin/tmux"
 }
 
-capture_failure_watch() {  # <dir> <window> -> sets CF_PID
-  local dir=$1 window=$2
+capture_failure_watch() {  # <dir> <window> [current-state] -> sets CF_PID
+  local dir=$1 window=$2 current=${3:-state: working · source: run-step · investigating}
   PATH="$dir/fakebin:$PATH" FM_CAPTURE_MODE="$dir/mode" \
     FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
-    FM_FAKE_CREW_STATE='state: working · source: run-step · investigating' \
+    FM_FAKE_CREW_STATE="$current" \
     FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_STATE_OVERRIDE="$dir/state" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_STALE_ESCALATE_SECS=240 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$dir/watch.out" &
@@ -2750,28 +2750,34 @@ test_unavailable_capture_has_bounded_uncertainty() {
 }
 
 test_capture_failure_preserves_pause_and_secondmate_ownership() {
-  local dir state window id
+  local dir state window id current key
   for id in secondmate-capture paused-capture afk-capture; do
     capture_failure_case "$id"
     dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
+    key=$(fm_supervision_marker_key "$window")
     printf 'missing\n' > "$dir/mode"
+    current='state: paused · source: status-log · waiting for upstream'
     case "$id" in
       secondmate-capture)
         printf 'window=%s\nkind=secondmate\nharness=claude\n' "$window" > "$state/$id.meta"
         claude_busy_status "$state" "$id" 'paused: waiting for routed work' 4000 ;;
-      paused-capture) claude_busy_status "$state" "$id" 'paused: waiting for upstream' 600 ;;
-      afk-capture) : > "$state/.afk" ;;
+      paused-capture)
+        claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
+        date +%s > "$state/.paused-resurfaced-$key" ;;
+      afk-capture) : > "$state/.afk"; current='state: working · source: run-step · investigating' ;;
     esac
-    capture_failure_watch "$dir" "$window"
+    capture_failure_watch "$dir" "$window" "$current"
     case "$id" in
       secondmate-capture)
         wait_live "$CF_PID" 30 || fail "a secondmate capture failure bypassed its supervision owner"
         reap "$CF_PID" ;;
       paused-capture)
         wait_live "$CF_PID" 30 || fail "an ordinary declared wait lost its long review cadence on failed capture"
-        claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
+        # Advance the review deadline without rewriting a live status file:
+        # status/seen priming is not atomic with the watcher's signal scan.
+        rm -f "$state/.paused-resurfaced-$key"
         wait_for_exit "$CF_PID" 150 || fail "a declared wait with failed capture never received its due review"
-        grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review" ;;
+        grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review: $(cat "$dir/watch.out")" ;;
       afk-capture)
         wait_for_exit "$CF_PID" 150 || fail "missing endpoint was not handed to the away supervisor"
         grep -Fx "stale: $window" "$dir/watch.out" >/dev/null || fail "away supervision lost the plain endpoint identity" ;;
