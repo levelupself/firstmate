@@ -7,6 +7,7 @@ released by process exit. Exec preserves ownership across the Node worker and
 its scanner, including when the requesting parent exits.
 Arguments: lock-path deadline-ms node-bin worker-module cache-file min-start-ms.
 """
+import errno
 import fcntl
 import os
 import sys
@@ -24,7 +25,9 @@ def main():
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
-        except BlockingIOError:
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
             time.sleep(min(0.05, remaining))
     os.set_inheritable(fd, True)
     os.execv(node, [node, worker, '--locked-scan', cache, min_start, str(deadline), str(fd)])
