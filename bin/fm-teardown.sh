@@ -685,16 +685,6 @@ HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 # Ownership is checked again at each destructive use below. Never infer it
 # from the task name: old /tmp/fm-<id> paths can belong to several homes.
-TASK_TMP=$(fm_meta_get "$META" tasktmp)
-TASK_TMP_OWNER=$(fm_meta_get "$META" tasktmp_owner)
-if [ -n "$TASK_TMP" ] && [ -z "$TASK_TMP_OWNER" ]; then
-  echo "warning: preserving unowned legacy temporary root '$TASK_TMP' for $ID" >&2
-  TASK_TMP=
-fi
-# Retirement can remove the owner home/route before the final root deletion.
-if [ -n "$TASK_TMP" ]; then
-  fm_task_tmp_context "$FM_HOME" "$STATE" || exit 1
-fi
 validate_task_tmp_owner() {
   [ -n "$TASK_TMP" ] || return 0
   # A removed root needs no reaping/deletion. A dangling symlink still refuses.
@@ -707,7 +697,20 @@ validate_task_tmp_owner() {
     return 1
   }
 }
-validate_task_tmp_owner || exit 1
+capture_task_tmp_owner() {  # <home> <state>
+  TASK_TMP=$(fm_meta_get "$META" tasktmp)
+  TASK_TMP_OWNER=$(fm_meta_get "$META" tasktmp_owner)
+  if [ -n "$TASK_TMP" ] && [ -z "$TASK_TMP_OWNER" ]; then
+    echo "warning: preserving unowned legacy temporary root '$TASK_TMP' for $ID" >&2
+    TASK_TMP=
+  fi
+  # Capture identity before retirement can remove the owner home or route.
+  if [ -n "$TASK_TMP" ]; then
+    fm_task_tmp_context "$1" "$2" || return 1
+  fi
+  validate_task_tmp_owner
+}
+capture_task_tmp_owner "$FM_HOME" "$STATE" || exit 1
 
 BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
@@ -2698,6 +2701,20 @@ preflight_descendant_task_locks() {
   done
 }
 
+# Dynamic scope isolates the child's recorded allocation and endpoint from
+# the parent, including when the child copy has already been returned/reused.
+teardown_child_task_tmp() {  # <home> <meta> [cleanup]
+  local META=$2 ID TASK_TMP TASK_TMP_OWNER TASK_TMP_HOME TASK_TMP_STATE BACKEND T
+  ID=$(basename "$META" .meta)
+  capture_task_tmp_owner "$1" "$1/state" || return 1
+  [ "${3:-}" = cleanup ] && [ -n "$TASK_TMP" ] || return 0
+  BACKEND=$(fm_backend_of_meta "$META")
+  T=$(fm_backend_target_of_meta "$META")
+  reap_task_worktree_processes temporary-root "$TASK_TMP" || return 1
+  validate_task_tmp_owner || return 1
+  [ -z "$TASK_TMP" ] || rm -rf -- "$TASK_TMP"
+}
+
 validate_firstmate_home_children_removal() {
   local home=$1 sub_state child_meta child_id child_wt child_proj child_kind child_home child_backend child_orca_worktree_id
   sub_state="$home/state"
@@ -2707,6 +2724,7 @@ validate_firstmate_home_children_removal() {
     child_id=$(basename "$child_meta" .meta)
     fm_backend_validate_task_endpoint "$child_meta" "$child_id" || return 1
     validate_pr_poll_cleanup "$sub_state" "$child_id" || return 1
+    teardown_child_task_tmp "$home" "$child_meta" || return 1
     child_wt=$(meta_value "$child_meta" worktree)
     child_kind=$(meta_value "$child_meta" kind)
     [ -n "$child_kind" ] || child_kind=ship
@@ -2930,6 +2948,9 @@ cleanup_firstmate_home_children() {
         fm_backend_kill "$child_backend" "$child_t" "$(meta_value "$child_meta" zellij_tab_id)" "fm-$child_id" 2>/dev/null || true
       fi
     fi
+    # The endpoint is closed; reap and remove only this child's owned root
+    # while its home/state identity and durable allocation record still exist.
+    teardown_child_task_tmp "$home" "$child_meta" cleanup || return 1
     if [ "$child_kind" = secondmate ]; then
       child_home=$(meta_value "$child_meta" home)
       [ -n "$child_home" ] || child_home=$child_wt

@@ -2960,13 +2960,13 @@ configure_secondmate_with_tmux_children() {  # <case-dir>
 # Recursive retirement must consume each child's allocation in its owning home,
 # including descendants whose copy was already returned and reused.
 test_forced_secondmate_child_tasktmp() {
-  local flavor=$1 case_dir home owner_home child meta root pid survived rc=0
+  local flavor=$1 case_dir home owner_home child meta root pid survived replacement_pid='' replacement_survived=0 rc=0
   case_dir=$(make_case "recursive-tasktmp-$flavor")
   write_meta "$case_dir" local-only secondmate
   configure_secondmate_with_tmux_children "$case_dir"
   home="$case_dir/secondmate-home"
   rm -f "$home/state/child-b.meta" "$home/state/child-b.status"
-  owner_home=$home; child=child-a
+  owner_home=$home; child='child-a'
   if [ "$flavor" = nested ]; then
     owner_home="$home/nested-home"; child=grandchild
     mkdir -p "$owner_home/state" "$owner_home/data" "$owner_home/config" "$owner_home/projects"
@@ -2994,6 +2994,8 @@ test_forced_secondmate_child_tasktmp() {
       || fail 'replacement allocation failed'
     git -C "$case_dir/child-a-wt" branch -m fm/replacement
     printf 'keep replacement\n' > "$case_dir/child-a-wt/replacement-output"
+    ( cd "$case_dir/child-a-wt" && exec sleep 300 ) &
+    replacement_pid=$!
   fi
   ( cd "$root" && exec sleep 300 ) &
   pid=$!
@@ -3006,6 +3008,13 @@ test_forced_secondmate_child_tasktmp() {
     kill "$pid" 2>/dev/null || true
   fi
   wait "$pid" 2>/dev/null || true
+  if [ -n "$replacement_pid" ]; then
+    if kill -0 "$replacement_pid" 2>/dev/null; then
+      replacement_survived=1
+      kill "$replacement_pid" 2>/dev/null || true
+    fi
+    wait "$replacement_pid" 2>/dev/null || true
+  fi
   if [ "$flavor" = invalid ]; then
     [ "$rc" -ne 0 ] || fail 'recursive cleanup accepted an invalid temporary owner'
     assert_present "$meta" 'invalid owner lost child metadata'
@@ -3023,6 +3032,7 @@ test_forced_secondmate_child_tasktmp() {
       [ "$survived" = 0 ] || fail 'recursive cleanup left a temporary-root process alive'
     fi
     if [ "$flavor" = reused ]; then
+      [ "$replacement_survived" = 1 ] || fail 'replacement worker was signalled'
       assert_grep 'keep replacement' "$case_dir/child-a-wt/replacement-output" 'replacement copy was changed'
       [ "$(git -C "$case_dir/child-a-wt" branch --show-current)" = fm/replacement ] || fail 'replacement branch changed'
     fi
