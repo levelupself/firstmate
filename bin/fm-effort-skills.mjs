@@ -7,7 +7,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {index as sessionIndex} from './fm-task-session.mjs'
-import {classifyTool, commandTextOf} from './fm-model-bench-analyze.mjs'
+import {classifyTool} from './fm-model-bench-analyze.mjs'
 
 const SNAPSHOT_SCHEMA = 'fm-task-skill-usage.v1'
 const SAFE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/
@@ -84,31 +84,91 @@ function resultOf(value, failed = false) {
   if (value && typeof value === 'object') {
     const bad = failed || value.isError === true || (value.exit_code != null && value.exit_code !== 0)
     const result = resultOf(value.output ?? value.content ?? '', bad)
-    const finished = result.finished && value.session_id == null && (!Object.hasOwn(value,'exit_code') || value.exit_code === 0)
+    const finished = result.finished && value.session_id == null && (Object.hasOwn(value,'exit_code') ? value.exit_code === 0 : Array.isArray(value.content))
     return {...result,finished,complete:result.complete && finished && !value.truncated}
   }
   return {text:'',failed,finished:false,complete:false}
 }
+// This deliberately accepts only a literal argument object, not JavaScript.
+// Never evaluate transcript source or borrow the benchmark's command heuristic:
+// a cmd property can occur in metadata or code that was never invoked.
+function literalArguments(source) {
+  let rest = source.trim()
+  const take = pattern => { const m = rest.match(pattern); if (!m) throw new Error('unsupported literal'); rest = rest.slice(m[0].length).trimStart(); return m[0] }
+  const string = () => {
+    if (rest.startsWith('"')) return JSON.parse(take(/^"(?:[^"\\\r\n]|\\.)*"/))
+    return take(/^'[^'\\\r\n]*'/).slice(1,-1)
+  }
+  const value = () => {
+    if (/^["']/.test(rest)) return string()
+    if (rest.startsWith('[')) {
+      take(/^\[/); const values = []
+      while (!rest.startsWith(']')) {
+        values.push(string())
+        if (!rest.startsWith(',')) break
+        take(/^,/)
+      }
+      take(/^\]/); return values
+    }
+    return JSON.parse(take(/^(?:true|false|null|-?\d+(?:\.\d+)?)/))
+  }
+  try {
+    const args = Object.create(null)
+    take(/^\{/)
+    while (!rest.startsWith('}')) {
+      const key = /^["']/.test(rest) ? string() : take(/^[a-zA-Z_$][\w$]*/)
+      if (Object.hasOwn(args,key)) return null
+      take(/^:/); args[key] = value()
+      if (!rest.startsWith(',')) break
+      take(/^,/)
+    }
+    take(/^\}/)
+    return rest ? null : args
+  } catch { return null }
+}
+const SHELL_READ_TOOLS = new Set(['shell','shell_command','exec_command','local_shell'])
 function readOperation(call) {
-  const name = call.name.split('.').at(-1), args = argumentsOf(call.input)
-  if (name === 'read_file') return {paths:[args.path || args.file_path].filter(Boolean), whole:false}
-  const command = commandTextOf('codex',name,call.input)
-  if (!command || /[;|&<>`$\\\n]/.test(command)) return null
-  const tokens = command.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) || []
-  if (tokens.join(' ').replace(/\s+/g,' ') !== command.trim().replace(/\s+/g,' ')) return null
-  const words = tokens.map(t=>t.replace(/^(['"])(.*)\1$/, '$2'))
+  let name = call.name.split('.').at(-1), args = argumentsOf(call.input)
+  if (name === 'exec') {
+    if (typeof call.input !== 'string') return null
+    // A single awaited tool result emitted unchanged is the supported wrapper.
+    const wrapper = call.input.match(/^\s*(?:\/\/ @exec:[^\n]*\n)?\s*text\s*\(\s*await\s+tools\.(exec_command|shell_command|shell|local_shell)\s*\(([\s\S]*)\)\s*\)\s*;?\s*$/)
+    if (!wrapper) return null
+    name = wrapper[1]; args = literalArguments(wrapper[2])
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+  // A dynamic/invalid explicit directory must never fall back to launch cwd.
+  const directory = args.workdir ?? args.cwd
+  if (directory != null && (typeof directory !== 'string' || !directory || /[$`\\]/.test(directory))) return null
+  if (name === 'read_file') return {paths:[args.path || args.file_path].filter(p=>typeof p === 'string'),whole:false,directory}
+  if (!SHELL_READ_TOOLS.has(name)) return null
+  if (args.command != null && args.cmd != null && args.command !== args.cmd) return null
+  let command = args.command ?? args.cmd, words
+  if (Array.isArray(command)) {
+    if (!command.length || command.some(w=>typeof w !== 'string')) return null
+    if (/^(bash|sh|zsh|dash)$/.test(path.basename(command[0])) && /^-[a-z]*c[a-z]*$/.test(command[1] || '')) {
+      if (command.length !== 3) return null
+      command = command[2]
+    } else words = [...command]
+  }
+  if (!words) {
+    if (typeof command !== 'string' || !command || /[;|&<>`$\\\n]/.test(command)) return null
+    const tokens = command.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) || []
+    if (tokens.join(' ').replace(/\s+/g,' ') !== command.trim().replace(/\s+/g,' ')) return null
+    words = tokens.map(t=>t.replace(/^(['"])(.*)\1$/, '$2'))
+  }
   const tool = words.shift()
   if (['head','tail'].includes(tool) && words[0] === '-n' && /^\d+$/.test(words[1] || '')) words.splice(0,2)
   else if (tool === 'sed' && words[0] === '-n' && /^\d+(?:,\d+)?p$/.test(words[1] || '')) words.splice(0,2)
   else if (tool !== 'cat' && !['head','tail'].includes(tool)) return null
   if (words[0] === '--') words.shift()
-  if (!words.length || words.some(w=>w.startsWith('-') || /[*?\[\]{}]/.test(w))) return null
-  return {paths:words,whole:tool === 'cat' && words.length === 1}
+  if (!words.length || words.some(w=>!w || w.startsWith('-') || /[*?\[\]{}$`\\]/.test(w))) return null
+  return {paths:words,whole:tool === 'cat' && words.length === 1,directory}
 }
 function parseLog(record) {
   const text = read(record.file)
   if (text === null) return null
-  let offset = 0, turn = 0, lastRequest = null
+  let offset = 0, turn = 0, lastRequest = null, cwd = record.cwd
   const events = [], calls = [], outputs = new Map()
   for (const line of text.split('\n')) {
     const byte = offset; offset += Buffer.byteLength(line)+1
@@ -130,7 +190,11 @@ function parseLog(record) {
         if (b.type === 'tool_result') outputs.set(b.tool_use_id, resultOf(b.content,b.is_error === true))
       }
     } else {
-      if (row.type === 'turn_context') turn++
+      if (row.type === 'session_meta' && typeof p.cwd === 'string' && path.isAbsolute(p.cwd)) cwd = p.cwd
+      if (row.type === 'turn_context') {
+        turn++
+        if (typeof p.cwd === 'string' && path.isAbsolute(p.cwd)) cwd = p.cwd
+      }
       if (row.type !== 'response_item') continue
       if (p.type === 'message' && p.role === 'user' && Array.isArray(p.content)) {
         let i = 0
@@ -138,7 +202,7 @@ function parseLog(record) {
           for (const m of (b.text || '').matchAll(/(?:^|\s)\$([a-zA-Z0-9][a-zA-Z0-9_.:-]*)\b/g)) events.push({skill:m[1],source:'explicit',turn:Math.max(1,turn),at_utc:at,log_offset:`${byte}:user:${i++}`})
         }
       }
-      if (['function_call','custom_tool_call'].includes(p.type)) calls.push({name:p.name,input:p.arguments ?? p.input,turn:Math.max(1,turn),at,offset:`${byte}:0`,id:p.call_id})
+      if (['function_call','custom_tool_call'].includes(p.type)) calls.push({name:p.name,input:p.arguments ?? p.input,turn:Math.max(1,turn),at,offset:`${byte}:0`,id:p.call_id,cwd})
       if (['function_call_output','custom_tool_call_output'].includes(p.type)) outputs.set(p.call_id,resultOf(p.output))
     }
   }
@@ -147,13 +211,14 @@ function parseLog(record) {
   if (record.provider === 'codex') for (const call of calls) {
     const operation = readOperation(call)
     const result = outputs.get(call.id)
-    if (!operation || !result?.finished || result.failed) continue
+    if (!operation || !result?.finished || result.failed || !result.text.trim()) continue
     const seen = new Set()
     for (const candidate of operation.paths) {
       if (!/(?:^|\/)skills\/[^/]+\/SKILL\.md$/.test(candidate)) continue
       let file = candidate
       if (file.includes('$') || file.includes('\\')) continue
-      file = file.startsWith('~/') ? path.join(os.homedir(),file.slice(2)) : path.resolve(record.cwd,file)
+      const directory = operation.directory == null ? call.cwd : path.resolve(call.cwd,operation.directory)
+      file = file.startsWith('~/') ? path.join(os.homedir(),file.slice(2)) : path.resolve(directory,file)
       if (seen.has(file)) continue
       seen.add(file)
       events.push({skill:path.basename(path.dirname(file)),source:'implicit',turn:call.turn,at_utc:call.at,log_offset:`${call.offset}:read:${seen.size}`,file,call_id:call.id,whole:operation.whole})
