@@ -871,6 +871,9 @@ test_teardown_preserves_open_pr_poll_when_compatible() {
     || fail "teardown orphaned the open PR from its durable poll pair"
   printf '%s\n' "$out" | grep -F 'remains In flight under its armed merge poll' >/dev/null \
     || fail "teardown did not report the preserved open PR lifecycle: $out"
+  printf '%s\n' "$out" > "$case_dir/output"
+  assert_no_grep 'teardown task-x1 complete' "$case_dir/output" "partial cleanup falsely reported task completion"
+  assert_grep 'cleanup deferred with task records retained' "$case_dir/output" "partial cleanup did not explain retained records"
   pass "teardown preserves an open PR as poll-owned in-flight work"
 }
 
@@ -4259,9 +4262,9 @@ test_pruned_armed_merged_receipt_refuses_new_pushed_work() {
   pass "a merged receipt with an armed poll cannot discard subsequently pushed unlanded work"
 }
 
-test_closed_pr_with_reheld_copy_refuses_incomplete_retirement() {
-  local case_dir rc=0 head_before meta_before artifact
-  case_dir=$(make_case closed-pr-reheld-copy)
+test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement() {
+  local pr_state=${1:-closed} case_dir rc=0 head_before meta_before artifact
+  case_dir=$(make_case "$pr_state-pr-reheld-copy")
   write_meta "$case_dir" no-mistakes ship
   add_pool_like_treehouse "$case_dir"
   add_logging_tmux "$case_dir"
@@ -4274,6 +4277,8 @@ test_closed_pr_with_reheld_copy_refuses_incomplete_retirement() {
     'spawned_at=2026-09-17T19:00:00Z' > "$case_dir/state/task-x1.launch-receipt"
   early_teardown_open_pr_task "$case_dir"
   release_copy_to_second_task "$case_dir"
+  # The new owner may be a persistent secondmate, not another ship task.
+  printf 'kind=secondmate\n' >> "$case_dir/state/task-x2.meta"
   wt_commit_file "$case_dir" pending.txt "task-x2 unlanded work"
   head_before=$(git -C "$case_dir/wt" rev-parse HEAD)
   meta_before=$(cat "$case_dir/state/task-x2.meta")
@@ -4289,26 +4294,36 @@ if [ "${1:-} ${2:-}" = 'api /repos/example/repo/pulls/7' ] \
 fi
 exit 1
 SH
+  if [ "$pr_state" = unknown ]; then
+    add_gh_axi_error "$case_dir"
+  else
+    sed "s/state: closed/state: $pr_state/" "$case_dir/fakebin/gh-axi" > "$case_dir/gh-axi.tmp"
+    cat "$case_dir/gh-axi.tmp" > "$case_dir/fakebin/gh-axi"
+  fi
   assert_merged_task_poll_armed "$case_dir"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   cat "$case_dir/stdout" "$case_dir/stderr" > "$case_dir/output"
   if ! kill -0 "$SECOND_TASK_PID" 2>/dev/null; then
-    fail "closed PR cleanup killed the other task's worker"
+    fail "$pr_state PR cleanup killed the other task's worker"
   fi
   kill -KILL "$SECOND_TASK_PID" 2>/dev/null || true
   [ "$(git -C "$case_dir/wt" rev-parse HEAD)" = "$head_before" ] \
-    || fail "closed PR cleanup changed the other task's HEAD"
+    || fail "$pr_state PR cleanup changed the other task's HEAD"
   [ "$(cat "$case_dir/state/task-x2.meta")" = "$meta_before" ] \
-    || fail "closed PR cleanup changed the other task's record"
-  assert_no_grep 'return' "$case_dir/treehouse.log" "closed PR cleanup returned the other task's copy"
+    || fail "$pr_state PR cleanup changed the other task's record"
+  assert_no_grep 'return' "$case_dir/treehouse.log" "$pr_state PR cleanup returned the other task's copy"
   assert_tmux_kills_only_own_window "$case_dir" closed-pr-reheld-copy
-  [ "$rc" -ne 0 ] || fail "closed PR cleanup reported success while retaining task records: $(cat "$case_dir/output")"
-  assert_no_grep 'teardown task-x1 complete' "$case_dir/output" "closed PR cleanup falsely reported completion"
-  assert_grep 'closed without merging' "$case_dir/stderr" "closed PR cleanup did not explain why retirement refused"
+  [ "$rc" -ne 0 ] || fail "$pr_state PR cleanup reported success while retaining task records: $(cat "$case_dir/output")"
+  assert_no_grep 'teardown task-x1 complete' "$case_dir/output" "$pr_state PR cleanup falsely reported completion"
+  if [ "$pr_state" = closed ]; then
+    assert_grep 'closed without merging' "$case_dir/stderr" "closed PR cleanup did not explain why retirement refused"
+  else
+    assert_grep 'cleanup deferred with task records retained' "$case_dir/stderr" "$pr_state PR cleanup did not explain incomplete retirement"
+  fi
   for artifact in meta check.sh launch-receipt pr-poll pr-poll-registration; do
-    assert_present "$case_dir/state/task-x1.$artifact" "closed PR refusal removed $artifact"
+    assert_present "$case_dir/state/task-x1.$artifact" "$pr_state PR refusal removed $artifact"
   done
-  pass "a closed PR with independently landed content and a reheld copy refuses incomplete retirement honestly"
+  pass "a $pr_state PR with independently landed content and a reheld copy refuses incomplete retirement honestly"
 }
 
 test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy() {
@@ -4975,8 +4990,9 @@ if [ "${1:-}" = --merged-receipt ]; then
     invalid) test_pruned_armed_poll_rejects_unbound_merge_receipts ;;
     unlanded) test_pruned_armed_merged_receipt_refuses_new_pushed_work ;;
     reheld) test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy ;;
-    closed) test_closed_pr_with_reheld_copy_refuses_incomplete_retirement ;;
-    *) fail "expected --merged-receipt retire|invalid|unlanded|reheld|closed" ;;
+    closed|open|unknown) test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement "$2" ;;
+    partial) test_teardown_preserves_open_pr_poll_when_compatible ;;
+    *) fail "expected --merged-receipt retire|invalid|unlanded|reheld|closed|open|unknown|partial" ;;
   esac
   exit $?
 fi
@@ -5024,7 +5040,9 @@ test_pruned_backlog_record_with_landed_work_is_torn_down
 test_pruned_armed_merged_receipt_retires_task
 test_pruned_armed_poll_rejects_unbound_merge_receipts
 test_pruned_armed_merged_receipt_refuses_new_pushed_work
-test_closed_pr_with_reheld_copy_refuses_incomplete_retirement
+test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement closed
+test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement open
+test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement unknown
 test_pruned_backlog_record_with_unlanded_work_still_refuses
 test_pruned_backlog_record_with_pushed_open_pr_preserves_poll
 test_pruned_backlog_record_with_stale_receipt_refuses_pushed_work
