@@ -2772,7 +2772,7 @@ test_capture_failure_preserves_pause_and_secondmate_ownership() {
         wait_live "$CF_PID" 30 || fail "an ordinary declared wait lost its long review cadence on failed capture"
         claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
         wait_for_exit "$CF_PID" 150 || fail "a declared wait with failed capture never received its due review"
-        grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review" ;;
+        grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review: $(cat "$dir/watch.out")" ;;
       afk-capture)
         wait_for_exit "$CF_PID" 150 || fail "missing endpoint was not handed to the away supervisor"
         grep -Fx "stale: $window" "$dir/watch.out" >/dev/null || fail "away supervision lost the plain endpoint identity" ;;
