@@ -1004,6 +1004,8 @@ spawn_cleanup_fresh_endpoint() {
       ! printf '%s\n' "$inventory" | grep -qxF "$SPAWN_FRESH_ENDPOINT"
       ;;
     herdr)
+      # Projected abort cleanup may already have removed this exact pane.
+      fm_backend_herdr_endpoint_confirmed_gone "$SPAWN_FRESH_ENDPOINT" && return 0
       fm_backend_kill herdr "$SPAWN_FRESH_ENDPOINT" 2>/dev/null || true
       fm_backend_herdr_endpoint_confirmed_gone "$SPAWN_FRESH_ENDPOINT"
       ;;
