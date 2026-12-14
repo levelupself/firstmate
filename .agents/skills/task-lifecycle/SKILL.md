@@ -45,6 +45,7 @@ An unregistered project or absent registry resolves to `no-mistakes` with `yolo`
 Record the resulting mode, `yolo`, and the one-line reason for any deviation in the backlog item note.
 
 Write the task-specific brief under `AGENTS.md` section 11 before spawning.
+Dispatch remains subject to the host capacity guard defined in [`docs/configuration.md`](../../../docs/configuration.md).
 
 ## Backlog records
 
