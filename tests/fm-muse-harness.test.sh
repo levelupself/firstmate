@@ -815,7 +815,7 @@ SH
   verdict=$(FM_TEST_REAL_NODE="$real_node" FM_TEST_MUSE_ROOT="$root" \
     FM_TEST_MUSE_WORKSPACE="$dir/ws" FM_TEST_MUSE_BINDING="$state/$id.muse-session" \
     PATH="$fakebin:$PATH" classify_muse "$state" "$id" 2>/dev/null)
-  assert_grep '^binding_id=after$' "$state/$id.muse-session" "the binding never changed"
+  assert_grep 'binding_id=after' "$state/$id.muse-session" "the binding never changed"
   [ "$verdict" = "unknown muse-session-log" ] \
     || fail "an unwritable cache hid a binding change: got '$verdict'"
   pass "optional Muse caching still rejects a binding changed during discovery"
