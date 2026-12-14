@@ -17,6 +17,7 @@ set -u
 
 SPAWN="$ROOT/bin/fm-spawn.sh"
 TMP_ROOT=$(fm_test_tmproot fm-spawn-env-file)
+export FM_BACKEND=tmux
 
 make_fakebin() {
   local dir=$1 fakebin
@@ -24,19 +25,38 @@ make_fakebin() {
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 set -u
+if [ -n "${FM_FAKE_BATCH_POINTER:-}" ] && [ -s "$FM_FAKE_BATCH_POINTER" ]; then
+  FM_FAKE_PANE_PATH=$(cat "$FM_FAKE_BATCH_POINTER")
+  FM_FAKE_SENDLOG="${FM_FAKE_PANE_PATH%/*}/pane-send-log"
+fi
 case "$*" in
+  *"#{pane_current_command}"*) printf 'bash\n'; exit 0 ;;
+  *"#{pane_pid}"*) printf '2147483646\n'; exit 0 ;;
   *"#{pane_current_path}"*) printf '%s\n' "${FM_FAKE_PANE_PATH:-}"; exit 0 ;;
 esac
 case "${1:-}" in
   display-message) printf 'firstmate\n'; exit 0 ;;
-  list-windows) exit 0 ;;
-  has-session|new-session|new-window|kill-window) exit 0 ;;
+  list-windows) cat "${FM_FAKE_SENDLOG}.windows" 2>/dev/null; exit 0 ;;
+  new-window)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = -n ]; then printf '%s\n' "$2" >> "${FM_FAKE_SENDLOG}.windows"; break; fi
+      shift
+    done
+    exit 0
+    ;;
+  has-session|new-session|kill-window) exit 0 ;;
   send-keys) printf '%s\n' "$*" >> "${FM_FAKE_SENDLOG:?FM_FAKE_SENDLOG unset}"; exit 0 ;;
 esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
   fm_fake_pane_shell "$fakebin/tmux"
+  # The batch owns two copies; resolve the current fake pane before pwd probes.
+  sed '1a\
+if [ -n "${FM_FAKE_BATCH_POINTER:-}" ] && [ -s "$FM_FAKE_BATCH_POINTER" ]; then FM_FAKE_PANE_PATH=$(cat "$FM_FAKE_BATCH_POINTER"); fi
+' "$fakebin/tmux" > "$fakebin/tmux.new"
+  mv "$fakebin/tmux.new" "$fakebin/tmux"
+  chmod +x "$fakebin/tmux"
   fm_fake_treehouse_lease "$fakebin"
   printf '%s\n' "$fakebin"
 }
@@ -155,6 +175,87 @@ test_env_file_refuses_firstmate_owned_names() {
   pass "--env-file refuses firstmate-owned variable names"
 }
 
+
+run_batch_spawn() {
+  FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 TMUX="fake,1,0" \
+    FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_SENDLOG="$SENDLOG" \
+    FM_FAKE_BATCH_POINTER="$CASE_DIR/current-copy" PATH="$FAKEBIN_DIR:$PATH" \
+    "$SPAWN" "$@" 2>&1
+}
+
+test_batch_env_file_exports_and_recovers() {
+  local kind rec second second_dir id_a id_b env_file out status id dir log
+  for kind in ship scout; do
+    id_a="envbatch-$kind-a"
+    id_b="envbatch-$kind-b"
+    rec=$(make_case "batch-$kind-a" "$id_a")
+    second=$(make_case "batch-$kind-b" "$id_b")
+    second_dir=${second%%|*}
+    read_case "$rec"
+    mkdir -p "$HOME_DIR/data/$id_b"
+    cp "$second_dir/home/data/$id_b/brief.md" "$HOME_DIR/data/$id_b/brief.md"
+    fm_test_backlog_ensure_queue "$HOME_DIR" "$id_b"
+    # The pool selects a separate copy for each project, and the fake pane
+    # follows that selection. Recovery selects the same retained copy below.
+    mv "$FAKEBIN_DIR/treehouse" "$FAKEBIN_DIR/treehouse.original"
+    cat > "$FAKEBIN_DIR/treehouse" <<'SH'
+#!/usr/bin/env bash
+export FM_FAKE_PANE_PATH="${PWD%/*}/wt"
+printf '%s\n' "$FM_FAKE_PANE_PATH" > "$FM_FAKE_BATCH_POINTER"
+exec "${0}.original" "$@"
+SH
+    chmod +x "$FAKEBIN_DIR/treehouse"
+    env_file="$CASE_DIR/arm env.txt"
+    printf "BATCH_VALUE=it's shared\n" > "$env_file"
+    local -a args=("$id_a=$PROJ_DIR" "$id_b=$second_dir/project" --harness codex)
+    if [ "$kind" = ship ]; then args+=(--mode no-mistakes --yolo off); else args+=(--scout); fi
+    # Supply a relative path to prove the validated absolute path is forwarded.
+    out=$(cd "$CASE_DIR" && run_batch_spawn "${args[@]}" --env-file 'arm env.txt')
+    status=$?
+    expect_code 0 "$status" "two $kind batch children should launch: $out"
+    for id in "$id_a" "$id_b"; do
+      dir=$CASE_DIR
+      [ "$id" != "$id_b" ] || dir=$second_dir
+      log="$dir/pane-send-log"
+      assert_grep "export BATCH_VALUE='it'\\''s shared'" "$log" "$id missed its batch export"
+      assert_grep "env_file=$env_file" "$HOME_DIR/state/$id.meta" "$id did not retain the absolute env file"
+      : > "$log"
+      printf '%s\n' "$dir/wt" > "$CASE_DIR/current-copy"
+      out=$(run_batch_spawn "$id" --relaunch)
+      status=$?
+      expect_code 0 "$status" "$id should recover using its recorded file: $out"
+      assert_grep "export BATCH_VALUE='it'\\''s shared'" "$log" "$id recovery lost the export"
+      assert_grep "env_file=$env_file" "$HOME_DIR/state/$id.meta" "$id recovery lost its recorded path"
+    done
+    pass "$kind batch exports and records the environment file for both children and recovers both"
+  done
+}
+
+test_batch_env_file_refuses_before_children() {
+  local rec out status contents
+  rec=$(make_case batch-invalid envbatch-invalid-a)
+  read_case "$rec"
+  for contents in 'not an assignment' 'FM_HOME=/elsewhere'; do
+    printf '%s\n' "$contents" > "$CASE_DIR/invalid.env"
+    out=$(run_batch_spawn "envbatch-invalid-a=$PROJ_DIR" "envbatch-invalid-b=$PROJ_DIR" \
+      --mode no-mistakes --yolo off --env-file "$CASE_DIR/invalid.env")
+    status=$?
+    [ "$status" -ne 0 ] || fail "invalid batch env file was accepted: $out"
+    assert_contains "$out" "${contents%%=*}" "batch refusal must identify invalid input"
+    assert_not_contains "$out" 'batch:' "invalid file reached the child dispatch loop"
+    assert_absent "$HOME_DIR/state/envbatch-invalid-a.meta" "invalid batch published first child"
+    assert_absent "$HOME_DIR/state/envbatch-invalid-b.meta" "invalid batch published second child"
+    assert_absent "${SENDLOG}.windows" "invalid batch created an endpoint"
+    [ ! -s "$SENDLOG" ] || fail "invalid batch sent commands"
+  done
+  pass "invalid batch environment files are refused before either child launches"
+}
+
+test_batch_env_file_refuses_before_children
+test_batch_env_file_exports_and_recovers
 test_env_file_exports_land_before_the_launch
 test_env_file_refuses_a_malformed_line
 test_env_file_refuses_firstmate_owned_names
