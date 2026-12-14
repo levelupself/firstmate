@@ -89,3 +89,21 @@ The cases cover scope, preceding assignments, arithmetic and array writes, quote
 Allowed controls include straight-line and shell-local bind/use, synchronous brace groups, inherited subshell bindings, a fresh binding after arithmetic invalidation, nested child-shell bindings, harmless probes, and literal heredoc data.
 The arm and cd suites verify compatibility after the shared lexer began retaining raw word spelling for assignment proof.
 These decisions do not depend on terminal or vendor output and do not refresh the separate live-harness evidence above.
+
+## Alias definitions and signal proof
+
+Date: 2026-12-14.
+Node: v22.23.1 on Linux.
+The focused signal-guard suite ran at nice 19 after confirming at least 40% host CPU idle.
+Selected output:
+
+```console
+$ nice -n 19 bash tests/fm-signal-pretool-check.test.sh
+ok - alias definitions cannot hide PID writes or rewrite signal commands
+```
+
+The script exited zero with 24 passing test groups.
+The alias group checks nine denials through the real command checker: alias writers defined before and after child capture, replacement of `kill` with both variable and direct-child operands, a renamed signal command, conditional and nested builtin definitions, a dynamic alias definition, and an ANSI-C-quoted signal command.
+Six allowed controls retain direct child bind/use, read-only alias queries, and nonsignalling alias operations.
+Submitted alias programs are decision inputs only and are never executed.
+The generated Claude, OpenCode, and Pi transport checks also pass; this does not refresh live vendor-hook or terminal-backend evidence.

@@ -70,6 +70,8 @@ Conditional, asynchronous, and pipeline assignments do not establish a following
 Arithmetic, array assignments, and unresolved write destinations invalidate the existing proof; deferred writers and namerefs make subsequent variable proofs unavailable in that scope.
 Executable substitutions inside arithmetic remain subject to signal checks after binding proof is invalidated.
 Binding builtins and the whole-command textual reassignment backstop remain conservative exclusions.
+Commands that define aliases and mention a signal tool are conservatively denied, including signal-zero probes and listings, because unmodeled alias expansion can rewrite both variable bindings and the signal command itself.
+Read-only alias queries remain supported; submit a signal separately without alias definitions.
 
 A signal send is found at every executed command position: pipeline stages, lists, loop and conditional bodies, subshells and brace groups, command substitutions, `sh`/`bash -c` payloads, shell heredocs and here-strings, `eval` and `trap` payloads, and behind the wrappers `env`, `sudo`, `doas`, `exec`, `command`, `builtin`, `nohup`, `timeout`, `nice`, `setsid`, `stdbuf`, `ionice`, `time`, `unbuffer`, and `xargs`.
 Expanded executable payloads in shell `-c`, here-strings, `eval`, `trap`, and `env -S` are denied as unprovable when their text or substitutions mention a signal tool; literal payloads are analyzed recursively.

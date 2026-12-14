@@ -584,6 +584,38 @@ test_conservative_pid_records_and_env_signal_options() {
 }
 
 
+# Decision-only: alias expansion must not bypass either binding or command proof.
+test_alias_definitions_invalidate_signal_proofs() {
+  local cmd actual failures=0
+  for cmd in \
+    $'shopt -s expand_aliases\nalias overwrite=\'printf -v pid %s "$PPID"\'\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
+    $'shopt -s expand_aliases\nsleep 60 & pid=$!\nalias overwrite=\'printf -v pid %s "$PPID"\'\noverwrite\nkill "$pid"' \
+    $'shopt -s expand_aliases\nalias kill=\'kill "$PPID"\'\nsleep 60 & pid=$!\nkill "$pid"' \
+    $'shopt -s expand_aliases\nalias kill=\'kill "$PPID"\'\nsleep 60 & kill "$!"' \
+    $'shopt -s expand_aliases\nalias stop=\'kill "$PPID"\'\nstop' \
+    $'shopt -s expand_aliases\ntrue && alias overwrite=\'printf -v pid %s "$PPID"\'\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
+    $'shopt -s expand_aliases\n{ builtin alias overwrite=\'printf -v pid %s "$PPID"\'; }\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
+    $'shopt -s expand_aliases\nalias "$definition"\nsleep 60 & pid=$!\noverwrite\nkill "$pid"' \
+    $'shopt -s expand_aliases\nalias overwrite=\'printf -v pid %s "$PPID"\'\nsleep 60 & pid=$!\noverwrite\nk$\'\\151\'ll "$pid"'; do
+    actual=$(check "$cmd")
+    if [ "$actual" != "2 signal-unprovable-target" ]; then
+      printf 'alias regression: %s: expected denial, got %s\n' "$cmd" "$actual" >&2
+      failures=$((failures + 1))
+    fi
+  done
+  [ "$failures" -eq 0 ] || fail "alias signal-proof regressions: $failures unsafe decisions"
+  for cmd in \
+    'sleep 60 & pid=$!; kill "$pid"' \
+    'sleep 60 & kill "$!"' \
+    'alias; sleep 60 & pid=$!; kill "$pid"' \
+    'alias -p; sleep 60 & pid=$!; kill "$pid"' \
+    'alias overwrite; sleep 60 & pid=$!; kill "$pid"' \
+    $'shopt -s expand_aliases\nalias greet=\'printf hello\'\ngreet'; do
+    expect_line "$(check "$cmd")" "0 " "direct child bind/use and nonsignalling alias operations stay allowed: $cmd"
+  done
+  pass "alias definitions cannot hide PID writes or rewrite signal commands"
+}
+
 # Decision-only: never evaluate these submitted shell programs.
 test_child_pid_scope_order_and_writes() {
   local cmd actual failures=0
@@ -908,6 +940,7 @@ EOF
   pass "pi crew spawn installs the signal guard in its per-task extension"
 }
 
+test_alias_definitions_invalidate_signal_proofs
 test_child_pid_scope_order_and_writes
 test_implicit_bindings_and_jobs_output
 test_unreadable_payload_fails_closed
