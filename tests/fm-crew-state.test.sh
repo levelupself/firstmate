@@ -1915,12 +1915,81 @@ test_missing_run_head_falls_back_to_current_state() {
   pass "missing run head falls back instead of matching by branch"
 }
 
-if [ "${1:-}" = --declared-ci ]; then
-  test_declared_park_external_ci_wait
-  test_declared_ci_park_does_not_mask_active_work
+# Exercise the busy/capture shortcuts with the real attributed run classifier,
+# rather than assuming the previous status declaration is still current.
+test_busy_and_capture_parks_reconcile_current_run() {
+  local phase lane d out key expected failed=0
+  for phase in review fixing ci; do
+    for lane in busy missing unavailable; do
+      reset_fakes
+      d=$(new_case "park-shortcut-$phase-$lane")
+      make_repo_on_branch "$d/wt" fm/park-shortcut
+      make_fakebin "$d" >/dev/null
+      fm_write_meta "$d/state/park-shortcut.meta" "window=fm:fm-park-shortcut" \
+        "worktree=$d/wt" "kind=ship" "backend=tmux" "harness=claude"
+      printf 'captain-held: waiting on external CI\n' > "$d/state/park-shortcut.status"
+      touch -t 200001010000 "$d/state/park-shortcut.status" "$d/state/park-shortcut.meta"
+      FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/park-shortcut)"
+      FM_FAKE_CI_LOGS='CI checks running, waiting for results...'
+      case "$phase" in
+        review) FM_FAKE_AXI_STATUS=${FM_FAKE_AXI_STATUS/review,completed/review,running} ;;
+        fixing) FM_FAKE_AXI_STATUS="$(run_fixing_ci_running fm/park-shortcut)" ;;
+      esac
+      # Empty successful inventory confirms missing; a failed inventory leaves
+      # capture unavailable. Both still have positively attributed run evidence.
+      [ "$lane" != unavailable ] || FM_FAKE_TMUX_MISSING=1
+      key=$(fm_supervision_marker_key fm:fm-park-shortcut)
+      printf '1\n' > "$d/state/.stale-since-$key"
+      printf '1\n' > "$d/state/.capture-since-$key"
+      : > "$d/state/.paused-$key"
+      touch -t 200001010000 "$d/state/.paused-rechecked-$key"
+      out=$(PATH="$d/fakebin:$PATH" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" \
+        FM_CREW_STATE_BIN="$CREW_STATE" FM_BUSY_TURN_MAX_SECS=240 \
+        FM_STALE_ESCALATE_SECS=240 FM_PAUSE_RESURFACE_SECS=3600 bash -c '
+          . "$1"
+          if [ "$2" = busy ]; then
+            busy_bound_check fm:fm-park-shortcut park-shortcut 0 \
+              "$STATE/.stale-since-$3" "$STATE/.wedge-escalations-$3" busy-hash
+          else
+            capture_failure_check fm:fm-park-shortcut park-shortcut ship "$3"
+          fi
+        ' _ "$ROOT/bin/fm-watch.sh" "$lane" "$key")
+      if [ "$phase" = ci ]; then
+        expected='awaiting external - declared pause'
+      else
+        case "$lane" in
+          busy) expected='possible wedge' ;;
+          missing) expected='endpoint missing' ;;
+          unavailable) expected='capture unavailable' ;;
+        esac
+      fi
+      if ! printf '%s\n' "$out" | grep -F "$expected" >/dev/null; then
+        printf 'not ok - %s/%s expected %s, got: %s\n' "$phase" "$lane" "$expected" "$out" >&2
+        failed=1
+      elif [ "$phase" != ci ] && [ -e "$d/state/.paused-$key" ]; then
+        printf 'not ok - %s/%s retained obsolete pause tracking\n' "$phase" "$lane" >&2
+        failed=1
+      else
+        pass "busy/capture park reconciliation: $phase/$lane"
+      fi
+    done
+  done
+  [ "$failed" -eq 0 ] || fail 'busy/capture shortcuts masked attributed current work'
+}
+
+if [ "${1:-}" = --park-shortcuts ]; then
+  test_busy_and_capture_parks_reconcile_current_run
   exit 0
 fi
 
+if [ "${1:-}" = --declared-ci ]; then
+  test_declared_park_external_ci_wait
+  test_declared_ci_park_does_not_mask_active_work
+  test_busy_and_capture_parks_reconcile_current_run
+  exit 0
+fi
+
+test_busy_and_capture_parks_reconcile_current_run
 test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded

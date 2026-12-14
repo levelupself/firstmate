@@ -267,6 +267,64 @@ SH
   pass "zero-interval checks preserve status delivery and bound per-loop check execution"
 }
 
+# Recurrent actionable checks must yield to endpoint and declared-wait review,
+# even when every handling cycle makes the same check due again.
+test_recurrent_check_preserves_endpoint_and_wait_review() {
+  local interval dir state fakebin cycle out err drain_out count
+  for interval in 0 1; do
+    dir=$(make_case "check-monitoring-$interval")
+    state="$dir/state"; fakebin="$dir/fakebin"
+    cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) printf 'fm-wait\n'; exit 0 ;;
+  capture-pane)
+    case "$*" in *fm-missing*) exit 1 ;; esac
+    printf 'waiting for upstream\n'; exit 0 ;;
+esac
+exit 1
+SH
+    chmod +x "$fakebin/tmux"
+    printf 'window=test:fm-missing\nkind=scout\nbackend=tmux\nharness=claude\n' > "$state/a.meta"
+    printf 'window=test:fm-wait\nkind=ship\nbackend=tmux\nharness=claude\n' > "$state/z.meta"
+    printf 'working: investigating\n' > "$state/a.status"
+    printf 'paused: waiting for upstream\n' > "$state/z.status"
+    touch -t 200001010000 "$state/z.status"
+    prime_status_seen "$state" "$state/a.status" || fail 'could not announce scout status'
+    prime_status_seen "$state" "$state/z.status" || fail 'could not announce declared wait'
+    cat > "$state/recurrent.check.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'persistent condition\n'
+SH
+    chmod 0700 "$state/recurrent.check.sh"
+    FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" recurrent >/dev/null \
+      || fail 'could not register recurrent check'
+    for cycle in 1 2 3; do
+      # Simulate handling taking at least the positive interval, without changing
+      # either worker's sparse status log or the check's persistent condition.
+      [ ! -e "$state/.last-check" ] || touch -t 200001010000 "$state/.last-check"
+      out="$dir/watch-$cycle.out"; err="$dir/drain-$cycle.err"
+      drain_out="$dir/drain-$cycle.out"
+      PATH="$fakebin:$PATH" FM_BACKEND=tmux FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+        FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+        FM_FAKE_CREW_STATE='state: paused · source: status-log · waiting for upstream' \
+        FM_POLL=0.01 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL="$interval" FM_HEARTBEAT=999999 \
+        FM_PAUSE_RESURFACE_SECS=3600 "$WATCH" > "$out" &
+      wait_for_exit "$!" 100 || fail "recurrent check cycle $cycle did not deliver"
+      FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2> "$err" \
+        || fail 'could not drain recurrent check cycle'
+      grep -F 'persistent condition' "$drain_out" >/dev/null \
+        || fail 'monitoring lost the already-durable check result'
+      ack_drain_err "$state" "$err" || fail 'could not acknowledge recurrent check cycle'
+    done
+    count=$(cat "$dir"/drain-*.out | grep -c 'endpoint missing' || true)
+    [ "$count" -eq 1 ] || fail "interval=$interval recurrent check starved missing scout review (count=$count)"
+    count=$(cat "$dir"/drain-*.out | grep -c 'awaiting external - declared pause' || true)
+    [ "$count" -eq 1 ] || fail "interval=$interval recurrent check starved due wait review (count=$count)"
+    pass "recurrent check preserves endpoint/wait review across acknowledged cycles at interval=$interval"
+  done
+}
+
 # Quiet attempts must progress without requiring an actionable wake, and a
 # completed sweep must retain the existing shared cadence on the next restart.
 test_quiet_checks_complete_the_sweep_and_keep_cadence() {
@@ -1099,8 +1157,14 @@ test_historical_annotation_skips_announced_status() {
   pass "historical annotations replay nothing already announced and keep everything new"
 }
 
+if [ "${1:-}" = --monitoring-fairness ]; then
+  test_recurrent_check_preserves_endpoint_and_wait_review
+  exit 0
+fi
+
 check_regressions_failed=0
 for check_test in \
+  test_recurrent_check_preserves_endpoint_and_wait_review \
   test_due_checks_are_fair_across_acknowledged_cycles \
   test_zero_interval_check_preserves_status_delivery \
   test_quiet_checks_complete_the_sweep_and_keep_cadence
