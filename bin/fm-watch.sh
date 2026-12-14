@@ -1134,17 +1134,32 @@ EOF
     [ -z "$context_first" ] || wake "$context_first"
   fi
 
-  # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
-  # Time-based via .last-check mtime so the cadence survives watcher restarts.
-  # Evaluated BEFORE the signal scan: wake() exits the cycle, so a check placed
-  # after the signal scan would be starved whenever a chatty sibling crewmate
-  # keeps producing signals - the slow poll (e.g. merge detection) would then
-  # never run until the fleet went quiet. Checks are due only every
-  # CHECK_INTERVAL, so most cycles skip this block and fall straight through.
-  if [ "$(age_of "$STATE/.last-check")" -ge "$CHECK_INTERVAL" ]; then
-    rejected_checks=
+  # Slow per-task checks run before signals so chatty tasks cannot starve them.
+  # .last-check-cursor records the last attempted path in the ordered sweep;
+  # .last-check starts CHECK_INTERVAL only after the whole sweep finishes.
+  # Attempt at most one check per loop (bounded by CHECK_TIMEOUT and cleanup),
+  # then scan signals before delivering its already-enqueued result. This bounds
+  # aggregate check work between beacons/status scans even at CHECK_INTERVAL=0.
+  # Resume unfinished sweeps immediately, including after a one-shot restart.
+  check_reason=
+  check_sweep_pending=0
+  if [ -s "$STATE/.last-check-cursor" ] \
+    || [ "$(age_of "$STATE/.last-check")" -ge "$CHECK_INTERVAL" ]; then
+    check_cursor=$(cat "$STATE/.last-check-cursor" 2>/dev/null || true)
+    check_candidate=
     for c in "$STATE"/*.check.sh; do
       [ -e "$c" ] || continue
+      [[ -z "$check_cursor" || "$c" > "$check_cursor" ]] || continue
+      if [ -n "$check_candidate" ]; then
+        check_sweep_pending=1
+        break
+      fi
+      check_candidate=$c
+    done
+    rejected_checks=
+    # shellcheck disable=SC2066 # Single-attempt loop lets rejection skip execution but still advance the sweep.
+    for c in "$check_candidate"; do
+      [ -n "$c" ] || continue
       is_pr_poll=0
       if [ "$(basename "$c")" = x-watch.check.sh ]; then
         if fmx_poll_shim_valid "$c" "$FM_HOME" "$FM_ROOT" \
@@ -1189,17 +1204,21 @@ EOF
             triage_log "merged PR poll retirement deferred because its canonical snapshot changed for $id"
           fi
         fi
-        touch "$STATE/.last-check"
-        wake "$reason"
+        check_reason=$reason
       fi
     done
     if [ -n "$rejected_checks" ]; then
       reason="check: rejected unauthenticated state checks:$rejected_checks"
       fm_wake_append check unauthenticated-state-checks "$reason" || exit 1
-      touch "$STATE/.last-check"
-      wake "$reason"
+      check_reason=$reason
     fi
-    touch "$STATE/.last-check"
+    # Results must be durable before advancing traversal/cadence suppression.
+    if [ "$check_sweep_pending" -eq 1 ]; then
+      printf '%s\n' "$check_candidate" > "$STATE/.last-check-cursor" || exit 1
+    else
+      touch "$STATE/.last-check" || exit 1
+      rm -f "$STATE/.last-check-cursor" || exit 1
+    fi
   fi
 
   # On the first changed signal, linger one grace period and re-scan before
@@ -1258,6 +1277,8 @@ EOF
       triage_log "absorbed benign $reason"
     fi
   fi
+
+  [ -z "$check_reason" ] || wake "$check_reason"
 
   # Layer 1 backbone: pane staleness. Two consecutive identical hashes with no busy
   # signature means the crewmate finished, is waiting, or is wedged. Each distinct
@@ -1460,6 +1481,10 @@ EOF
       triage_log "absorbed heartbeat (no captain-relevant change)"
     fi
   fi
+
+  # Quiet partial sweeps still yield to every other responsibility above, but
+  # need no terminal sleep between independently bounded check attempts.
+  [ "$check_sweep_pending" -eq 0 ] || continue
 
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr),
   # else the blind poll sleep. See event_wait_or_sleep.
