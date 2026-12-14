@@ -109,7 +109,7 @@ run_teardown() {
 assert_retired() {
   [ "$RC" -eq 0 ] || fail "retirement failed: $(cat "$CASE/output")"
   assert_absent "$CASE/state/ios.meta" 'successful retirement retained metadata'
-  assert_no_grep '^- ios ' "$CASE/data/secondmates.md" 'successful retirement retained route'
+  assert_no_grep '- ios ' "$CASE/data/secondmates.md" 'successful retirement retained route'
 }
 
 test_unrelated_last() {

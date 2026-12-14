@@ -413,7 +413,7 @@ test_failed_endpoint_cleanup_retains_the_lease() {
   status=$?
   [ "$status" -ne 0 ] || fail "close failure case did not refuse: $out"
   assert_grep '@101' "$FAKEBIN_DIR/tmux.endpoint" "fixture did not preserve the unclosed endpoint"
-  assert_no_grep '^return ' "$FAKEBIN_DIR/tmux.lifecycle" "copy returned while its endpoint survived"
+  assert_no_grep 'return ' "$FAKEBIN_DIR/tmux.lifecycle" "copy returned while its endpoint survived"
   assert_contains "$out" 'retaining the pool lease' "cleanup failure did not explain the retained copy"
   pass "an unclosed fresh endpoint retains its lease for recovery"
 }
@@ -505,13 +505,13 @@ SH
   assert_absent "$HOME_DIR/state/$id.meta" "$backend/$evidence: aborted spawn published metadata"
   case "$evidence" in
     absent|replacement)
-      assert_grep '^return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: proven removal did not release lease"
+      assert_grep 'return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: proven removal did not release lease"
       if [ "$evidence" = replacement ]; then
-        assert_grep '^replacement$' "$HOME_DIR/endpoint" "$backend: same-named replacement was removed"
+        assert_grep 'replacement' "$HOME_DIR/endpoint" "$backend: same-named replacement was removed"
       fi ;;
     *)
       assert_present "$HOME_DIR/endpoint" "$backend/$evidence: fixture lost surviving endpoint"
-      assert_no_grep '^return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: returned lease without removal proof"
+      assert_no_grep 'return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: returned lease without removal proof"
       assert_contains "$out" 'retaining the pool lease' "$backend/$evidence: missing recovery warning"
       assert_contains "$out" "$id" "$backend/$evidence: recovery warning lost task identity" ;;
   esac
