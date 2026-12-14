@@ -2957,6 +2957,79 @@ configure_secondmate_with_tmux_children() {  # <case-dir>
   done
 }
 
+# Recursive retirement must consume each child's allocation in its owning home,
+# including descendants whose copy was already returned and reused.
+test_forced_secondmate_child_tasktmp() {
+  local flavor=$1 case_dir home owner_home child meta root pid survived rc=0
+  case_dir=$(make_case "recursive-tasktmp-$flavor")
+  write_meta "$case_dir" local-only secondmate
+  configure_secondmate_with_tmux_children "$case_dir"
+  home="$case_dir/secondmate-home"
+  rm -f "$home/state/child-b.meta" "$home/state/child-b.status"
+  owner_home=$home; child=child-a
+  if [ "$flavor" = nested ]; then
+    owner_home="$home/nested-home"; child=grandchild
+    mkdir -p "$owner_home/state" "$owner_home/data" "$owner_home/config" "$owner_home/projects"
+    printf '%s\n' child-a > "$owner_home/.fm-secondmate-home"
+    fm_write_meta "$home/state/child-a.meta" \
+      'window=firstmate:fm-child-a' 'endpoint_task_id=child-a' 'kind=secondmate' \
+      "home=$owner_home" "worktree=$owner_home" "project=$case_dir/project" 'mode=local-only'
+    git -C "$case_dir/child-a-wt" branch -m fm/grandchild
+    fm_write_meta "$owner_home/state/$child.meta" \
+      'window=firstmate:fm-grandchild' 'endpoint_task_id=grandchild' 'kind=ship' \
+      "worktree=$case_dir/child-a-wt" "project=$case_dir/project" 'mode=local-only'
+  fi
+  meta="$owner_home/state/$child.meta"
+  # shellcheck source=bin/fm-task-tmp-lib.sh
+  . "$ROOT/bin/fm-task-tmp-lib.sh"
+  TMPDIR="$case_dir" fm_task_tmp_create "$owner_home" "$owner_home/state" "$child" || fail 'child allocation failed'
+  root=$TASK_TMP
+  printf 'tasktmp=%s\n' "$root" >> "$meta"
+  [ "$flavor" = legacy ] || printf 'tasktmp_owner=%s\n' "$TASK_TMP_OWNER" >> "$meta"
+  [ "$flavor" != invalid ] || printf 'wrong owner\n' > "$root/.fm-task-owner"
+  if [ "$flavor" = reused ]; then
+    printf 'teardown_at=2026-01-01T00:00:00Z\n' >> "$meta"
+    FM_HOME="$owner_home" FM_DATA_OVERRIDE="$owner_home/data" FM_STATE_OVERRIDE="$owner_home/state" \
+      "$ROOT/bin/fm-worktree-allocation.sh" acquire replacement "$case_dir/project" "$case_dir/child-a-wt" 2026-01-02T00:00:00Z reused \
+      || fail 'replacement allocation failed'
+    git -C "$case_dir/child-a-wt" branch -m fm/replacement
+    printf 'keep replacement\n' > "$case_dir/child-a-wt/replacement-output"
+  fi
+  ( cd "$root" && exec sleep 300 ) &
+  pid=$!
+  sleep 0.1
+  kill -0 "$pid" 2>/dev/null || fail 'child temporary-root fixture did not start'
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  survived=0
+  if kill -0 "$pid" 2>/dev/null; then
+    survived=1
+    kill "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+  if [ "$flavor" = invalid ]; then
+    [ "$rc" -ne 0 ] || fail 'recursive cleanup accepted an invalid temporary owner'
+    assert_present "$meta" 'invalid owner lost child metadata'
+    assert_present "$root" 'invalid owner lost temporary root'
+    [ "$survived" = 1 ] || fail 'invalid owner process was signalled'
+    assert_grep 'cannot verify temporary-root ownership' "$case_dir/stderr" 'missing ownership refusal'
+  else
+    expect_code 0 "$rc" "recursive $flavor cleanup: $(cat "$case_dir/stderr")"
+    assert_absent "$home" 'recursive cleanup retained the retired home'
+    if [ "$flavor" = legacy ]; then
+      assert_present "$root" 'unowned legacy allocation was removed'
+      [ "$survived" = 1 ] || fail 'unowned legacy process was signalled'
+    else
+      assert_absent "$root" 'recursive cleanup orphaned the child temporary allocation'
+      [ "$survived" = 0 ] || fail 'recursive cleanup left a temporary-root process alive'
+    fi
+    if [ "$flavor" = reused ]; then
+      assert_grep 'keep replacement' "$case_dir/child-a-wt/replacement-output" 'replacement copy was changed'
+      [ "$(git -C "$case_dir/child-a-wt" branch --show-current)" = fm/replacement ] || fail 'replacement branch changed'
+    fi
+  fi
+  pass "recursive $flavor child temporary allocation ownership and process cleanup"
+}
+
 test_forced_secondmate_teardown_holds_descendant_lifecycle_locks() {
   local case_dir home lock ready release holder_pid rc waited=0 child
   case_dir=$(make_case descendant-locks)
@@ -4934,6 +5007,17 @@ test_recorded_pr_branch_never_overrides_other_holders() {
   pass "registered renamed PR branches never override branch, live-record, allocation, or pool-lease conflicts"
 }
 
+if [ "${1:-}" = --recursive-tasktmp ]; then
+  if [ -n "${2:-}" ]; then
+    test_forced_secondmate_child_tasktmp "$2"
+  else
+    for tasktmp_flavor in valid nested reused legacy invalid; do
+      test_forced_secondmate_child_tasktmp "$tasktmp_flavor"
+    done
+  fi
+  exit 0
+fi
+
 if [ "${1:-}" = --renamed-branch ]; then
   test_recorded_renamed_pr_branch_allows_cleanup
   test_unproven_renamed_branches_refuse_cleanup
@@ -5292,6 +5376,10 @@ test_herdr_flat_teardown_refuses_records_on_unparseable_presence
 test_herdr_flat_teardown_preflight_refuses_before_changes
 test_forced_secondmate_herdr_child_preflight_refuses_before_changes
 test_forced_secondmate_teardown_bounds_locks_taken_while_holding_one
+for tasktmp_flavor in valid nested reused legacy invalid; do
+  test_forced_secondmate_child_tasktmp "$tasktmp_flavor"
+done
+
 test_forced_secondmate_teardown_holds_descendant_lifecycle_locks
 test_forced_secondmate_herdr_child_retains_records_when_close_unconfirmed
 test_forced_teardown_retains_nested_secondmate_home_when_grandchild_close_unconfirmed

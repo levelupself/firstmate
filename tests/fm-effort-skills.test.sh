@@ -339,3 +339,69 @@ try {
   fs.rmSync(home,{recursive:true,force:true})
 }
 NODE
+
+# Shell quoting and direct argv preserve a literal tilde directory.
+node --input-type=module <<'NODE'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import {spawnSync} from 'node:child_process'
+const home=fs.mkdtempSync(path.resolve('.skill-tilde-test-'))
+try {
+  process.env.HOME=home+'/user'
+  process.env.CODEX_HOME=home+'/codex'
+  process.env.CLAUDE_CONFIG_DIR=home+'/claude'
+  process.env.FM_HOME=home
+  const {captureSkills,skillSnapshots}=await import('./bin/fm-effort-skills.mjs')
+  const project=home+'/project', operand='~/.agents/skills/tilde-demo/SKILL.md'
+  const literal=project+'/'+operand, expanded=os.homedir()+'/'+operand.slice(2)
+  const contents=new Map([[literal,'---\nname: tilde-demo\ndescription: Build literal.\n---\nLiteral skill.\n'],
+    [expanded,'---\nname: tilde-demo\ndescription: Build home.\n---\nHome skill.\n']])
+  for (const [file,body] of contents) {
+    fs.mkdirSync(path.dirname(file),{recursive:true})
+    fs.writeFileSync(file,body)
+  }
+  fs.mkdirSync(home+'/codex/sessions',{recursive:true})
+  const rows=[{type:'session_meta',payload:{id:'tilde-evidence',cwd:home,timestamp:'2026-01-01T00:00:00Z'}}, {type:'turn_context',payload:{cwd:project}}]
+  const cases=[
+    ['single-quoted','exec_command',{cmd:`cat '${operand}'`},literal],
+    ['double-quoted','exec_command',{cmd:`cat "${operand}"`},literal],
+    ['argv','shell',{command:['cat',operand]},literal],
+    ['read-file','read_file',{path:operand},literal],
+    ['bare','exec_command',{cmd:`cat ${operand}`},expanded],
+    ['shell-array','shell',{command:['bash','-c',`cat '${operand}'`]},literal],
+  ]
+  for (const [id,name,input,file] of cases) {
+    const result=name==='read_file' ? {status:0,stdout:fs.readFileSync(file,'utf8')} :
+      spawnSync(Array.isArray(input.command)?input.command[0]:'bash',
+        Array.isArray(input.command)?input.command.slice(1):['-c',input.cmd],{cwd:project,encoding:'utf8'})
+    assert.equal(result.status,0)
+    assert.equal(result.stdout,contents.get(file))
+    rows.push({type:'response_item',payload:{type:'function_call',name,call_id:id,arguments:JSON.stringify(input)}},
+      {type:'response_item',payload:{type:'function_call_output',call_id:id,output:{output:result.stdout,exit_code:0}}})
+  }
+  const offsets=new Map()
+  let byte=0
+  for (const row of rows) {
+    if (row.payload?.type==='function_call') offsets.set(row.payload.call_id,`${byte}:0:read:1`)
+    byte+=Buffer.byteLength(JSON.stringify(row))+1
+  }
+  fs.writeFileSync(home+'/codex/sessions/tilde.jsonl',rows.map(r=>JSON.stringify(r)).join('\n')+'\n')
+  captureSkills({homeDir:home,rootDir:home,dataDir:home+'/data',stateDir:home+'/state'},[{taskId:'tilde-task',raw:{project}}],true)
+  const snapshot=skillSnapshots({dataDir:home+'/data'}).find(s=>s.identity?.kind==='primary-session')
+  const issues=[]
+  for (const [id,,,file] of cases) {
+    const event=snapshot?.events.find(e=>e.log_offset===offsets.get(id))
+    if (!event) { issues.push(`${id}: missing read`); continue }
+    if (event.scope!==(file===literal?'project':'local')) issues.push(`${id}: wrong scope ${event.scope}`)
+    const sha=id==='read-file'?null:crypto.createHash('sha256').update(contents.get(file)).digest('hex').slice(0,12)
+    if (event.skill_sha!==sha) issues.push(`${id}: wrong observed version`)
+  }
+  assert.deepEqual(issues,[],'literal tilde reads must keep their exact target, scope and observed version')
+  console.log('PASS: literal quoted/argv/read-file tilde and expanding shell tilde attribution')
+} finally {
+  fs.rmSync(home,{recursive:true,force:true})
+}
+NODE
