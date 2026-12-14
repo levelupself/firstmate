@@ -229,7 +229,10 @@ tests/fm-context-watch.test.sh
 The deferred ingestion worker captures skills; lifecycle capture only queues that work and never waits for transcript scanning or the derived-store lock.
 Each successful fold persists private evidence in `data/<task>/skill-usage.json`, preserving previously captured events if a log later disappears.
 Normal rebuild reads that evidence without reopening transcripts.
-Deferred capture walks each session store once per pass and re-parses only transcripts whose size or modification time changed since they were last folded; `state/effort-skill-scan.json` records those versions as a disposable accelerator that `--rescan` bypasses.
+Deferred capture shares one task-session inventory scan per referenced store across tasks, then separately walks each default store for primary-session discovery.
+It re-parses only transcripts whose size or modification time changed since they were last folded; `state/effort-skill-scan.json` records those versions as a disposable accelerator that `--rescan` bypasses.
+Within a changed transcript, use matching indexes calls by turn and byte offset, visits only the load's four-turn window after its record, and skips matching when no description terms were observed.
+Changed transcripts recompute unfinished use windows so appended calls can complete previously unknown results.
 The first deferred capture records its start time in `data/skill-capture.json` and captures only loads at or after that time.
 An explicit `rebuild --rescan` or `skills --rescan` re-derives evidence from retained, attributable logs, including older events; missing logs never produce fabricated historical rows.
 No worker statement that a skill was loaded or used is accepted as evidence.
