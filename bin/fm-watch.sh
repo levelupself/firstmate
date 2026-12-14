@@ -473,8 +473,8 @@ pause_resurface_due() {  # <window> <task>
 # caller continue ordinary busy/capture review. In away mode the daemon owns
 # pause triage, so the watcher records no normal-mode pause
 # tracking and only hands off the plain stale identity once per recheck window,
-# throttled by the same .paused-resurfaced-<key> marker; either way the wedge
-# ladder is cleared, never advanced.
+# throttled by the same .paused-resurfaced-<key> marker. An accepted park clears
+# the wedge ladder rather than advancing it.
 busy_park_check() {  # <window> <task> <hash>
   local win=$1 task=$2 h=$3 key
   if ! afk_present; then
