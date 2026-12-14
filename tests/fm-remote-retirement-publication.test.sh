@@ -89,7 +89,7 @@ exec "$U21_REAL_MKTEMP" "$@"
 SH
 cat > "$FAKEBIN/od" <<'SH'
 #!/usr/bin/env bash
-if [ "${U21_FAULT:-}" = receipt-encode ]; then
+if [ "${U21_FAULT:-}" = receipt-encode ] && [ "$*" = "-An -v -tx1" ]; then
   touch "$FM_HOME/injected"
   exit 1
 fi
@@ -241,7 +241,7 @@ test_receipt_encoding_failure() {
   : > "$CASE/data/secondmates.md"
   run_teardown receipt-encode
   assert_present "$CASE/injected" 'receipt encoding failure was not exercised'
-  [ "$RC" -ne 0 ] || fail 'receipt encoding failure authorized local cleanup without a receipt'
+  expect_code 1 "$RC" 'receipt encoding failure must refuse local cleanup without a receipt'
   cmp -s "$CASE/original.meta" "$CASE/state/ios.meta" || fail 'receipt encoding failure consumed task identity'
   assert_absent "$CASE/remote.log" 'receipt encoding failure contacted a remote'
   pass 'receipt encoding failure cannot authorize finalization without a receipt'
