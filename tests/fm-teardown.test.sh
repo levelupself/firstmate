@@ -4278,7 +4278,8 @@ test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement() {
   early_teardown_open_pr_task "$case_dir"
   release_copy_to_second_task "$case_dir"
   # The new owner may be a persistent secondmate, not another ship task.
-  printf 'kind=secondmate\n' >> "$case_dir/state/task-x2.meta"
+  sed 's/^kind=ship$/kind=secondmate/' "$case_dir/state/task-x2.meta" > "$case_dir/meta.tmp"
+  mv "$case_dir/meta.tmp" "$case_dir/state/task-x2.meta"
   wt_commit_file "$case_dir" pending.txt "task-x2 unlanded work"
   head_before=$(git -C "$case_dir/wt" rev-parse HEAD)
   meta_before=$(cat "$case_dir/state/task-x2.meta")
@@ -4312,7 +4313,7 @@ SH
   [ "$(cat "$case_dir/state/task-x2.meta")" = "$meta_before" ] \
     || fail "$pr_state PR cleanup changed the other task's record"
   assert_no_grep 'return' "$case_dir/treehouse.log" "$pr_state PR cleanup returned the other task's copy"
-  assert_tmux_kills_only_own_window "$case_dir" closed-pr-reheld-copy
+  assert_tmux_kills_only_own_window "$case_dir" "$pr_state-pr-reheld-copy"
   [ "$rc" -ne 0 ] || fail "$pr_state PR cleanup reported success while retaining task records: $(cat "$case_dir/output")"
   assert_no_grep 'teardown task-x1 complete' "$case_dir/output" "$pr_state PR cleanup falsely reported completion"
   if [ "$pr_state" = closed ]; then
@@ -4323,7 +4324,7 @@ SH
   for artifact in meta check.sh launch-receipt pr-poll pr-poll-registration; do
     assert_present "$case_dir/state/task-x1.$artifact" "$pr_state PR refusal removed $artifact"
   done
-  pass "a $pr_state PR with independently landed content and a reheld copy refuses incomplete retirement honestly"
+  pass "PR state $pr_state with independently landed content and a reheld copy refuses incomplete retirement honestly"
 }
 
 test_early_torn_down_record_with_pruned_row_never_judges_the_reheld_copy() {
