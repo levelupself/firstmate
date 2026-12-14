@@ -2902,7 +2902,7 @@ SH
   set -e
   [ "$rc" -eq 0 ] || fail "registered custom check did not run: $(cat "$dir/watch-custom.err")"
   assert_grep "check: $state/b-custom.check.sh: custom-ready" "$dir/watch-custom.out" \
-    "registered custom check output did not wake the watcher"
+    "registered custom check output did not wake the watcher: notification=$(cat "$dir/watch-custom.out"); queue=$(cat "$state/.wake-queue")"
   ack_watcher_cycle "$state" || fail "registered custom check wake acknowledgement failed"
   printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' custom-replacement-ran" > "$state/b-custom.check.sh"
   chmod 0700 "$state/b-custom.check.sh"
