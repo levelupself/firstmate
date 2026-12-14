@@ -103,6 +103,9 @@ case "${1:-}" in
       esac
     else
       printf '%s\n' "$payload" >> "$D/keys"
+      if [ "$payload" = Enter ] && [ -n "${FM_FAKE_SUPPRESS_ENTER:-}" ]; then
+        exit 0
+      fi
       if [ -n "${FM_FAKE_INTERRUPT_STOPS_AGENT:-}" ] \
          && { [ "$payload" = Escape ] || [ "$payload" = C-c ]; }; then
         printf 'zsh' > "$D/command"
@@ -216,6 +219,21 @@ keys_sent() {  # <case-dir>
 }
 
 # --- 1. adapter contract across every verified harness -----------------------
+
+test_exit_requires_enter() {
+  local dir out rc
+  dir=$(new_case exit-no-enter)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  out=$(FM_FAKE_SUPPRESS_ENTER=1 run_control "$dir" t1 exit); rc=$?
+  expect_code 1 "$rc" "an exit typed without Enter must fail its stop postcondition"$'\n'"$out"
+  [ "$(cat "$dir/fake/command")" = claude ] \
+    || fail "typing an exit without submitting must leave the old process running"
+  [ "$(cat "$dir/fake/composer")" = /exit ] \
+    || fail "an unsubmitted exit must remain in the composer"
+  assert_contains "$out" "exit=unconfirmed" "the missing submission must leave exit unconfirmed"
+  pass "fm-control exit: typing without Enter does not stop the old process"
+}
 
 test_exit_types_each_harness_verified_command() {
   local dir out rc harness expected key repeat clear
@@ -871,6 +889,7 @@ test_fm_send_still_marks_the_same_secondmate_task() {
   pass "fm-control's arrival leaves fm-send's from-firstmate marking untouched"
 }
 
+test_exit_requires_enter
 test_exit_types_each_harness_verified_command
 test_interrupt_sends_each_harness_verified_key
 test_opencode_interrupts_twice_and_others_once

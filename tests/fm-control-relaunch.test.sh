@@ -70,6 +70,9 @@ case "${1:-}" in
     done
     payload=${1:-}
     if [ "$literal" = 1 ]; then
+      if [ -n "${FM_FAKE_CORRUPT_LAUNCH:-}" ]; then
+        case "$payload" in *'encode launch-brief'*) payload=") $payload" ;; esac
+      fi
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
@@ -83,6 +86,11 @@ case "${1:-}" in
       esac
     else
       printf '%s\n' "$payload" >> "$D/keys"
+      if [ "$payload" = Enter ] \
+         && [ -n "${FM_FAKE_SUPPRESS_LAUNCH_ENTER:-}" ] \
+         && [ "$(cat "$D/command")" = zsh ]; then
+        exit 0
+      fi
       case "$payload" in
         'export GOTMPDIR='*)
           if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
@@ -256,6 +264,39 @@ SH
 }
 
 # --- 1. same-harness relaunch -----------------------------------------------
+
+test_relaunch_requires_launch_submission() {
+  local dir out rc
+  dir=$(new_case launch-no-enter rl-no-enter)
+  add_ship_task "$dir" rl-no-enter claude
+  out=$(FM_FAKE_SUPPRESS_LAUNCH_ENTER=1 \
+    run_control "$dir" rl-no-enter relaunch --note "submission was swallowed"); rc=$?
+  expect_code 1 "$rc" "a launch typed without Enter must fail its running-agent postcondition"$'\n'"$out"
+  [ "$(cat "$dir/fake/command")" = zsh ] \
+    || fail "an unsubmitted replacement must leave the shell running"
+  assert_grep "encode launch-brief" "$dir/fake/composer" "the launch must remain unsubmitted"
+  [ ! -e "$dir/fake/agent-started" ] || fail "a replacement ran without Enter"
+  [ "$(journal_field "$dir" rl-no-enter phase)" = failed:launching ] \
+    || fail "an unsubmitted replacement must not complete the relaunch transaction"
+  pass "fm-control relaunch: launch submission is required before the replacement is running"
+}
+
+test_relaunch_rejects_invalid_launch_syntax() {
+  local dir out rc
+  dir=$(new_case invalid-launch rl-invalid)
+  add_ship_task "$dir" rl-invalid claude
+  out=$(FM_FAKE_CORRUPT_LAUNCH=1 \
+    run_control "$dir" rl-invalid relaunch --note "launch syntax was corrupted"); rc=$?
+  expect_code 1 "$rc" "invalid launch syntax must fail even when its expected marker survives"$'\n'"$out"
+  assert_grep "encode launch-brief" "$dir/fake/literal" "the corrupted launch must retain the marker"
+  assert_grep '^\)' "$dir/fake/literal" "the delivered launch must contain the syntax fault"
+  [ "$(cat "$dir/fake/command")" = zsh ] \
+    || fail "an invalid launch must leave the shell running"
+  [ ! -e "$dir/fake/agent-started" ] || fail "an invalid launch executed the fake agent"
+  [ "$(journal_field "$dir" rl-invalid phase)" = failed:launching ] \
+    || fail "invalid launch syntax must not complete the relaunch transaction"
+  pass "fm-control relaunch: the launch marker alone cannot prove an executable replacement"
+}
 
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   local dir out rc gen_before gen_after
@@ -1333,6 +1374,8 @@ test_spawn_relaunch_refuses_a_pane_outside_the_worktree() {
   pass "fm-spawn --relaunch: refuses to start a replacement outside the copy holding the work"
 }
 
+test_relaunch_requires_launch_submission
+test_relaunch_rejects_invalid_launch_syntax
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_preserves_durable_task_metadata
 test_relaunch_serializes_concurrent_durable_metadata_publication
