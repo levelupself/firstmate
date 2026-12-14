@@ -52,6 +52,7 @@ SH
   chmod +x "$fakebin/tmux"
   fm_fake_pane_shell "$fakebin/tmux"
   # The batch owns two copies; resolve the current fake pane before pwd probes.
+  # shellcheck disable=SC2016 # Expand these variables in the generated fake.
   sed '1a\
 if [ -n "${FM_FAKE_BATCH_POINTER:-}" ] && [ -s "$FM_FAKE_BATCH_POINTER" ]; then FM_FAKE_PANE_PATH=$(cat "$FM_FAKE_BATCH_POINTER"); fi
 ' "$fakebin/tmux" > "$fakebin/tmux.new"
