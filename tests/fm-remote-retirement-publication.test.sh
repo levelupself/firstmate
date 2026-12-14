@@ -39,6 +39,16 @@ U21_REAL_MKTEMP=$(command -v mktemp)
 cat > "$FAKEBIN/rm" <<'SH'
 #!/usr/bin/env bash
 for arg in "$@"; do
+  if [ "${U21_FAULT:-}" = final-remove ] && [ "$arg" = "$FM_HOME/state/ios.turn-progress" ]; then
+    touch "$FM_HOME/injected"
+    # Simulate rm consuming an earlier operand before failing on a later one.
+    "$U21_REAL_RM" -f -- "$FM_HOME/state/ios.turn-ended"
+    exit 1
+  fi
+  if [ "${U21_FAULT:-}" = meta-remove ] && [ "$arg" = "$FM_HOME/state/ios.meta" ]; then
+    touch "$FM_HOME/injected"
+    exit 1
+  fi
   if [ "${U21_FAULT:-}" = remove ] && [ "$arg" = ./a-retiring ]; then
     touch "$FM_HOME/injected"
     exec "$U21_REAL_RM" -f -- "$FM_HOME/refuse-remove-directory"
@@ -144,11 +154,52 @@ test_empty_registry() {
   pass 'removing the final route publishes an empty registry successfully'
 }
 
+
+test_presentation_failure_retry() {
+  make_case presentation
+  printf 'malformed\n' > "$CASE/state/.status-presentation-cursor"
+  run_teardown
+  assert_present "$CASE/remote-retired" 'presentation failure preceded remote success'
+  [ "$RC" -ne 0 ] || fail 'malformed presentation manifest reported success'
+  cmp -s "$CASE/original.meta" "$CASE/state/ios.meta" || fail 'presentation failure consumed metadata'
+  cmp -s "$CASE/original.registry" "$CASE/data/secondmates.md" || fail 'presentation failure consumed route'
+  rm "$CASE/state/.status-presentation-cursor"
+  run_teardown
+  assert_retired
+  pass 'presentation failure preserves route for an identical repaired retry'
+}
+
+test_final_failure_retry() {
+  local fault=$1
+  make_case "$fault"
+  printf 'ended\n' > "$CASE/state/ios.turn-ended"
+  printf 'progress\n' > "$CASE/state/ios.turn-progress"
+  run_teardown "$fault"
+  assert_present "$CASE/remote-retired" "$fault: remote was not retired"
+  [ "$RC" -ne 0 ] || fail "$fault: cleanup failure reported success"
+  assert_present "$CASE/injected" "$fault: fault did not run"
+  assert_present "$CASE/state/ios.meta" "$fault: cleanup lost the last task identity"
+  if [ "$fault" = final-remove ]; then
+    assert_absent "$CASE/state/ios.turn-ended" 'partial removal was not exercised'
+    assert_present "$CASE/state/ios.turn-progress" 'later failing operand was removed'
+  fi
+  run_teardown
+  assert_retired
+  assert_absent "$CASE/state/ios.turn-ended" 'retry retained ended marker'
+  assert_absent "$CASE/state/ios.turn-progress" 'retry retained progress marker'
+  [ "$(wc -l < "$CASE/remote.log" | tr -d ' ')" = 1 ] || fail "$fault: finalization retry repeated remote retirement"
+  pass "$fault: identical retry finishes local finalization after route publication"
+}
+
 failures=0
 (test_unrelated_last) || failures=$((failures + 1))
 for fault in remove read rename stage; do
   (test_failure_retry "$fault") || failures=$((failures + 1))
 done
 (test_empty_registry) || failures=$((failures + 1))
+(test_presentation_failure_retry) || failures=$((failures + 1))
+for fault in final-remove meta-remove; do
+  (test_final_failure_retry "$fault") || failures=$((failures + 1))
+done
 [ "$failures" -eq 0 ] || { printf '%s cases failed\n' "$failures"; exit 1; }
-printf 'ALL TESTS PASSED (6 cases)\n'
+printf 'ALL TESTS PASSED (9 cases)\n'

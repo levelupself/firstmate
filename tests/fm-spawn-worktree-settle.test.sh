@@ -418,6 +418,112 @@ test_failed_endpoint_cleanup_retains_the_lease() {
   pass "an unclosed fresh endpoint retains its lease for recovery"
 }
 
+# Run the real abort path and adapters, stubbing only creation, shell entry,
+# and CLI transport. No live terminal service or agent is used.
+test_abort_inventory_evidence() {
+  local backend=$1 evidence=$2 rec id code adapter out status
+  id="abort-$backend-$evidence"
+  rec=$(make_settle_case "$id" "$id" 0 project)
+  read_settle_record "$rec"
+  code="$HOME_DIR/../code"
+  mkdir -p "$code"
+  cp -R "$ROOT/bin" "$code/bin"
+  adapter="$code/bin/backends/$backend.sh"
+  cat >> "$adapter" <<'SH'
+fm_inventory_fixture_create() {
+  printf 'original\n' > "$FM_FAKE_ENDPOINT"
+  case "$BACKEND" in
+    zellij) printf '10 101\n' ;;
+    cmux) printf 'workspace-original surface-original\n' ;;
+  esac
+}
+fm_inventory_fixture_cli() {
+  printf '%s\n' "$*" >> "$FM_FAKE_INVENTORY_LOG"
+  case "$*" in
+    *close-*)
+      case "$FM_FAKE_INVENTORY" in
+        absent) rm -f "$FM_FAKE_ENDPOINT"; return 0 ;;
+        replacement) printf 'replacement\n' > "$FM_FAKE_ENDPOINT" ;;
+      esac
+      return 1 ;;
+    *list-panes*|*'workspace list'*)
+      case "$FM_FAKE_INVENTORY" in
+        unreadable) return 1 ;;
+        malformed) printf '{broken\n'; return 0 ;;
+        empty-object) printf '{}\n'; return 0 ;;
+        invalid-entry)
+          case "$BACKEND" in
+            zellij) printf '[{"id":"invalid","is_plugin":false}]\n' ;;
+            cmux) printf '{"workspaces":[{}],"panes":[{}]}\n' ;;
+          esac
+          return 0 ;;
+      esac
+      if [ "$FM_FAKE_INVENTORY" = replacement ]; then
+        printf 'replacement\n' > "$FM_FAKE_ENDPOINT"
+      fi
+      case "$BACKEND" in
+        zellij)
+          if [ ! -e "$FM_FAKE_ENDPOINT" ]; then printf '[]\n'
+          elif [ "$(cat "$FM_FAKE_ENDPOINT")" = replacement ]; then
+            printf '[{"id":202,"tab_id":20,"is_plugin":false}]\n'
+          else printf '[{"id":101,"tab_id":10,"is_plugin":false}]\n'; fi ;;
+        cmux)
+          if [ ! -e "$FM_FAKE_ENDPOINT" ]; then printf '{"workspaces":[],"panes":[]}\n'
+          elif [ "$(cat "$FM_FAKE_ENDPOINT")" = replacement ]; then
+            printf '{"workspaces":[{"id":"workspace-new","title":"same-name"}],"panes":[{"surface_ids":["surface-new"]}]}\n'
+          else printf '{"workspaces":[{"id":"workspace-original","title":"same-name"}],"panes":[{"surface_ids":["surface-original"]}]}\n'; fi ;;
+      esac ;;
+  esac
+}
+fm_inventory_fixture_entry() { echo 'fixture entry refused' >&2; return 1; }
+SH
+  case "$backend" in
+    zellij)
+      cat >> "$adapter" <<'SH'
+fm_backend_zellij_container_ensure() { printf 'fixture-session\n'; }
+fm_backend_zellij_session_exists() { return 0; }
+fm_backend_zellij_create_task() { fm_inventory_fixture_create; }
+fm_backend_zellij_cli() { shift; fm_inventory_fixture_cli "$@"; }
+fm_backend_zellij_send_text_line() { fm_inventory_fixture_entry; }
+SH
+      ;;
+    cmux)
+      cat >> "$adapter" <<'SH'
+fm_backend_cmux_container_ensure() { return 0; }
+fm_backend_cmux_create_task() { fm_inventory_fixture_create; }
+fm_backend_cmux_cli() { fm_inventory_fixture_cli "$@"; }
+fm_backend_cmux_send_text_line() { fm_inventory_fixture_entry; }
+SH
+      ;;
+  esac
+  SPAWN="$code/bin/fm-spawn.sh"
+  out=$(FM_FAKE_INVENTORY="$evidence" FM_FAKE_ENDPOINT="$HOME_DIR/endpoint" \
+    FM_FAKE_INVENTORY_LOG="$HOME_DIR/inventory.log" FM_BACKEND="$backend" run_settle_spawn "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "$backend/$evidence: spawn unexpectedly succeeded"
+  assert_contains "$out" 'fixture entry refused' "$backend/$evidence: missed post-creation failure"
+  assert_absent "$HOME_DIR/state/$id.meta" "$backend/$evidence: aborted spawn published metadata"
+  case "$evidence" in
+    absent|replacement)
+      assert_grep '^return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: proven removal did not release lease"
+      if [ "$evidence" = replacement ]; then
+        assert_grep '^replacement$' "$HOME_DIR/endpoint" "$backend: same-named replacement was removed"
+      fi ;;
+    *)
+      assert_present "$HOME_DIR/endpoint" "$backend/$evidence: fixture lost surviving endpoint"
+      assert_no_grep '^return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: returned lease without removal proof"
+      assert_contains "$out" 'retaining the pool lease' "$backend/$evidence: missing recovery warning"
+      assert_contains "$out" "$id" "$backend/$evidence: recovery warning lost task identity" ;;
+  esac
+  pass "$backend abort requires valid absent inventory ($evidence)"
+}
+
+for abort_backend in zellij cmux; do
+  for abort_evidence in unreadable malformed empty-object invalid-entry present absent replacement; do
+    (test_abort_inventory_evidence "$abort_backend" "$abort_evidence") || exit 1
+  done
+done
+
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_sleep
 test_unentered_worktree_launches_nothing_and_records_nothing
