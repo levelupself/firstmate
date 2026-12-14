@@ -31,6 +31,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-classify-lib.sh"
+# shellcheck source=bin/fm-supervision-marker-lib.sh
+. "$ROOT/bin/fm-supervision-marker-lib.sh"
 
 CREW_STATE="$ROOT/bin/fm-crew-state.sh"
 TMP_ROOT=$(fm_test_tmproot fm-crew-state)
@@ -719,7 +721,8 @@ test_ci_monitoring_still_waiting_stays_working() {
 # crew-state helper through the watcher's sourced classification interface.
 test_declared_park_external_ci_wait() {
   reset_fakes
-  local d out declaration marker
+  local d out declaration marker key
+  key=$(fm_supervision_marker_key fm:fm-parked-ci)
   d=$(new_case parked-ci-wait)
   make_repo_on_branch "$d/wt" fm/parked-ci
   make_fakebin "$d" >/dev/null
@@ -746,8 +749,8 @@ test_declared_park_external_ci_wait() {
 
   # Repeated idle observations use pause tracking, clearing the previous wedge
   # ladder. Aging the declaration then produces a bounded recheck, never a wedge.
-  printf '143\n' > "$d/state/.wedge-escalations-fm_fm-parked-ci"
-  printf '1\n' > "$d/state/.stale-since-fm_fm-parked-ci"
+  printf '143\n' > "$d/state/.wedge-escalations-$key"
+  printf '1\n' > "$d/state/.stale-since-$key"
   out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" \
     FM_CREW_STATE_BIN="$CREW_STATE" FM_PAUSE_RESURFACE_SECS=240 bash -c '
       . "$1"
@@ -758,9 +761,9 @@ test_declared_park_external_ci_wait() {
       done
     ' _ "$ROOT/bin/fm-watch.sh") || fail "CI park did not survive repeated idle observations"
   [ -z "$out" ] || fail "CI park emitted a premature recheck: $out"
-  [ -e "$d/state/.paused-fm_fm-parked-ci" ] || fail "CI park did not enter the pause cadence"
-  [ ! -e "$d/state/.stale-since-fm_fm-parked-ci" ] || fail "CI park retained the wedge timer"
-  [ ! -e "$d/state/.wedge-escalations-fm_fm-parked-ci" ] || fail "CI park retained its wedge escalation count"
+  [ -e "$d/state/.paused-$key" ] || fail "CI park did not enter the pause cadence"
+  [ ! -e "$d/state/.stale-since-$key" ] || fail "CI park retained the wedge timer"
+  [ ! -e "$d/state/.wedge-escalations-$key" ] || fail "CI park retained its wedge escalation count"
   touch -t 200001010000 "$d/state/parked-ci.status"
   out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" bash -c '
     . "$1"
@@ -1912,6 +1915,12 @@ test_missing_run_head_falls_back_to_current_state() {
   pass "missing run head falls back instead of matching by branch"
 }
 
+if [ "${1:-}" = --declared-ci ]; then
+  test_declared_park_external_ci_wait
+  test_declared_ci_park_does_not_mask_active_work
+  exit 0
+fi
+
 test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded
@@ -1922,11 +1931,6 @@ test_ci_ready_done_log_beats_monitoring_run
 test_ci_ready_done_log_does_not_complete_new_validation
 test_ci_monitoring_checks_green_surfaces_done
 test_top_level_ci_checks_green_surfaces_done
-if [ "${1:-}" = --declared-ci ]; then
-  test_declared_park_external_ci_wait
-  test_declared_ci_park_does_not_mask_active_work
-  exit 0
-fi
 
 test_ci_monitoring_no_checks_terminal_surfaces_done
 test_ci_monitoring_green_then_rearm_stays_working

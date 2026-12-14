@@ -4921,7 +4921,7 @@ test_recorded_pr_branch_never_overrides_other_holders() {
     for flag in '' --force; do
       rc=0
       # shellcheck disable=SC2086
-      FM_FAKE_TREEHOUSE_STATUS_JSON="[{\"path\":\"$case_dir/wt\",\"lease_id\":\"lease-x2\",\"lease_holder\":\"task-x2\"}]" \
+      FM_FAKE_TREEHOUSE_STATUS_JSON="$(fm_fake_pool_entry 1 "$case_dir/wt" leased '[]' lease-x2 task-x2)" \
         run_teardown "$case_dir" $flag > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
       [ "$rc" -ne 0 ] || fail "registered branch overrode conflicting $conflict holder${flag:+ under $flag}"
       assert_grep REFUSED "$case_dir/stderr" "conflicting holder was not refused"
