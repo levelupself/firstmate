@@ -15,7 +15,7 @@ cleanup() {
   local rc=$?
   "$HERDR_LAB_HELPER" teardown "$HERDR_LAB_SESSION" || rc=1
   fm_test_cleanup
-  return "$rc"
+  exit "$rc"
 }
 trap cleanup EXIT
 "$HERDR_LAB_HELPER" provision "$HERDR_LAB_SESSION" || exit 1

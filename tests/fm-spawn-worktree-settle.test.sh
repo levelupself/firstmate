@@ -385,7 +385,6 @@ test_a_late_probe_leaves_no_answer_file_behind() {
   pass "a probe that runs after the spawn has decided leaves no answer file behind"
 }
 
-
 # A name is never ownership: a new window can claim it after creation.
 test_abort_preserves_a_same_named_replacement() {
   local rec id out status

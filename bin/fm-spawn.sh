@@ -901,6 +901,7 @@ spawn_remote_secondmate() {
 }
 
 BACKEND=
+SPAWN_FRESH_ENDPOINT=
 ORCA_ABORT_CLEANUP=0
 ORCA_WORKTREE_ID=
 ORCA_TERMINAL=
@@ -986,6 +987,32 @@ spawn_release_abandoned_lease() {
   else
     echo "warning: pool copy '$SPAWN_POOL_LEASE_PATH' is still leased to $ID (lease $SPAWN_POOL_LEASE_ID) after the failed spawn and could not be returned; release it with: (cd '$PROJ_ABS' && treehouse return --force --if-lease-id '$SPAWN_POOL_LEASE_ID' '$SPAWN_POOL_LEASE_PATH')" >&2
   fi
+}
+
+# A fresh endpoint is owned only until its task record is published.
+# Tmux's task name is reusable, so only the creation-returned window ID may
+# authorize its removal. Other backends already return exact pane/surface IDs.
+spawn_cleanup_fresh_endpoint() {
+  local inventory
+  [ -n "$SPAWN_FRESH_ENDPOINT" ] || return 0
+  case "$BACKEND" in
+    tmux)
+      # Never let an empty or malformed response select the current window.
+      [[ "$SPAWN_FRESH_ENDPOINT" =~ ^@[0-9]+$ ]] || return 1
+      tmux kill-window -t "$SPAWN_FRESH_ENDPOINT" 2>/dev/null || true
+      inventory=$(tmux list-windows -a -F '#{window_id}' 2>/dev/null) || return 1
+      ! printf '%s\n' "$inventory" | grep -qxF "$SPAWN_FRESH_ENDPOINT"
+      ;;
+    herdr)
+      fm_backend_kill herdr "$SPAWN_FRESH_ENDPOINT" 2>/dev/null || true
+      fm_backend_herdr_endpoint_confirmed_gone "$SPAWN_FRESH_ENDPOINT"
+      ;;
+    zellij|cmux)
+      fm_backend_kill "$BACKEND" "$SPAWN_FRESH_ENDPOINT" 2>/dev/null || true
+      ! fm_backend_target_exists "$BACKEND" "$SPAWN_FRESH_ENDPOINT"
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 spawn_abort_cleanup() {
@@ -1081,6 +1108,16 @@ spawn_abort_cleanup() {
   if [ "$HERDR_PRESENTATION_ORDER_LOCK_HELD" = 1 ]; then
     HERDR_PRESENTATION_ORDER_LOCK_HELD=0
     fm_lock_release "$HERDR_PRESENTATION_ORDER_LOCK" || true
+  fi
+  # Projected Herdr cleanup releases its presentation lock first, so the
+  # exact endpoint cleanup below can use the ordinary serialized close.
+  # A failed close must not return a copy out from under a surviving shell.
+  if [ -n "$SPAWN_FRESH_ENDPOINT" ]; then
+    if ! spawn_cleanup_fresh_endpoint; then
+      echo "warning: could not confirm removal of fresh endpoint $SPAWN_FRESH_ENDPOINT after the failed spawn of $ID; retaining the pool lease for recovery" >&2
+      SPAWN_POOL_LEASE_RETURN_ON_ABORT=0
+    fi
+    SPAWN_FRESH_ENDPOINT=
   fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
@@ -3075,6 +3112,7 @@ case "$BACKEND" in
     REATTACH_ENDPOINT_CWD=$PROJ_ABS
     [ "$REATTACH" -eq 0 ] || [ "$REACQUIRE" -eq 1 ] || REATTACH_ENDPOINT_CWD=$WT
     WID=$(fm_backend_tmux_create_task "$SES" "$W" "$REATTACH_ENDPOINT_CWD") || exit 1
+    [ "$RECOVERY" -eq 1 ] || SPAWN_FRESH_ENDPOINT=$WID
     WT_TARGET="$WID"
     if [ "$REATTACH" -eq 1 ] && [ "$REACQUIRE" -eq 0 ]; then
       REATTACH_ABORT_ENDPOINT=1
@@ -3133,6 +3171,7 @@ case "$BACKEND" in
             read -r HERDR_TAB_ID HERDR_PANE_ID <<EOF
 $HERDR_TASK_IDS
 EOF
+            [ "$RECOVERY" -eq 1 ] || SPAWN_FRESH_ENDPOINT="$HERDR_SES:$HERDR_PANE_ID"
             HERDR_WORKSPACE_ID=$HERDR_COCKPIT_WORKSPACE_ID
             HERDR_COCKPIT=1
             if [ -f "$CONFIG/herdr-presentation-spaces" ]; then
@@ -3281,12 +3320,14 @@ EOF
       read -r HERDR_TAB_ID HERDR_PANE_ID <<EOF
 $HERDR_TASK_IDS
 EOF
+      [ "$RECOVERY" -eq 1 ] || SPAWN_FRESH_ENDPOINT="$HERDR_SES:$HERDR_PANE_ID"
     fi
     if [ -z "$HERDR_TAB_ID" ] || [ -z "$HERDR_PANE_ID" ]; then
       echo "error: herdr did not return a tab/pane id for $W" >&2
       exit 1
     fi
     T="$HERDR_SES:$HERDR_PANE_ID"
+    [ "$RECOVERY" -eq 1 ] || SPAWN_FRESH_ENDPOINT=$T
     ;;
   zellij)
     ZELLIJ_SES=$(fm_backend_zellij_container_ensure) || exit 1
@@ -3294,6 +3335,7 @@ EOF
     read -r ZELLIJ_TAB_ID ZELLIJ_PANE_ID <<EOF
 $ZELLIJ_TASK_IDS
 EOF
+    [ "$RECOVERY" -eq 1 ] || SPAWN_FRESH_ENDPOINT="$ZELLIJ_SES:$ZELLIJ_PANE_ID"
     if [ -z "$ZELLIJ_TAB_ID" ] || [ -z "$ZELLIJ_PANE_ID" ]; then
       echo "error: zellij did not return a tab/pane id for $W" >&2
       exit 1
@@ -3306,6 +3348,7 @@ EOF
     read -r CMUX_WORKSPACE_ID CMUX_SURFACE_ID <<EOF
 $CMUX_TASK_IDS
 EOF
+    [ "$RECOVERY" -eq 1 ] || SPAWN_FRESH_ENDPOINT="$CMUX_WORKSPACE_ID:$CMUX_SURFACE_ID"
     if [ -z "$CMUX_WORKSPACE_ID" ] || [ -z "$CMUX_SURFACE_ID" ]; then
       echo "error: cmux did not return a workspace/surface id for $W" >&2
       exit 1
@@ -4290,7 +4333,10 @@ preserve_relaunch_meta() {
 # A fresh spawn's record is published the moment it is written: from here the
 # record binds the leased copy and only teardown releases it, so an abort no
 # longer returns the lease.
-[ "$RECOVERY" -eq 1 ] || SPAWN_POOL_LEASE_RETURN_ON_ABORT=0
+if [ "$RECOVERY" -eq 0 ]; then
+  SPAWN_POOL_LEASE_RETURN_ON_ABORT=0
+  SPAWN_FRESH_ENDPOINT=
+fi
 publish_recovery_meta() {
   SPAWN_META_PUBLISH_STARTED=1
   mv -f "$SPAWN_META_TMP" "$STATE/$ID.meta"
