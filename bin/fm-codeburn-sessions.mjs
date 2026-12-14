@@ -9,20 +9,23 @@
 // Cache: FM_CODEBURN_CACHE_DIR, default ${XDG_CACHE_HOME:-~/.cache}/firstmate/codeburn-sessions.
 // <key>.scan holds one JSON header line {schema,started_ms,finished_ms} followed
 // by the raw report; the key binds the codeburn binary and the session-store
-// environment it reads. scan.lock holds {pid,token,deadline_ms}; a lock whose
-// pid is gone or whose deadline has passed is reclaimed.
+// environment it reads. scan.lock is a permanent inode guarded by flock via
+// the Python 3 standard library on Linux/macOS; never rename or unlink it.
+// The locked worker and its scanner inherit the lock descriptor, so process
+// exit releases abandoned ownership without removing another owner's path.
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import {createHash, randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
 
 const SCHEMA = 'fm-codeburn-sessions.v1'
 const ARGS = ['--timezone', 'UTC', 'sessions', '--period', 'all', '--format', 'json']
 const bin = () => process.env.FM_CODEBURN_BIN || 'codeburn'
 const cacheDir = () => process.env.FM_CODEBURN_CACHE_DIR
   || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'firstmate', 'codeburn-sessions')
-const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const self = fileURLToPath(import.meta.url)
 
 function cacheFile(dir) {
   const key = createHash('sha256').update(JSON.stringify([
@@ -56,41 +59,23 @@ function writeCache(file, startedMs, stdout) {
   fs.renameSync(staged, file)
 }
 
-function alive(pid) {
-  try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
-}
-
-// Returns the held lock's token, or null when another live holder owns it.
-function tryLock(lock, deadlineMs) {
-  const token = randomUUID()
-  const body = JSON.stringify({pid: process.pid, token, deadline_ms: deadlineMs}) + '\n'
-  try {
-    fs.writeFileSync(lock, body, {flag: 'wx', mode: 0o600})
-    return token
-  } catch (e) { if (e.code !== 'EEXIST') throw e }
-  let held
-  try { held = JSON.parse(fs.readFileSync(lock, 'utf8')) } catch {
-    // A holder may be between create and write; only an old unreadable lock is stale.
-    try { if (Date.now() - fs.statSync(lock).mtimeMs < 10000) return null } catch { return null }
-    held = null
-  }
-  if (held && Number.isInteger(held.pid) && alive(held.pid) && Date.now() < held.deadline_ms) return null
-  // Reclaim by renaming aside, so two reclaimers cannot both remove a fresh lock.
-  const aside = `${lock}.stale.${process.pid}.${token}`
-  try { fs.renameSync(lock, aside) } catch { return null }
-  let moved = null
-  try { moved = JSON.parse(fs.readFileSync(aside, 'utf8')) } catch {}
-  if (held && moved?.token !== held.token) {
-    try { fs.linkSync(aside, lock) } catch {}
-    fs.rmSync(aside, {force: true})
-    return null
-  }
-  fs.rmSync(aside, {force: true})
-  return tryLock(lock, deadlineMs)
-}
-
-function unlock(lock, token) {
-  try { if (JSON.parse(fs.readFileSync(lock, 'utf8')).token === token) fs.rmSync(lock, {force: true}) } catch {}
+// Only the exec'd worker calls this, while holding the inherited kernel lock.
+function scan(file, minStartMs, deadline, lockFd) {
+  const cached = readCache(file, minStartMs)
+  if (cached) return cached
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) throw new Error(`codeburn sessions scan budget exhausted before ${file} could refresh`)
+  const startedMs = Date.now()
+  const result = spawnSync(bin(), ARGS, {
+    encoding: 'utf8', timeout: remaining, maxBuffer: 64 * 1024 * 1024,
+    // A scanner surviving its worker must keep exclusion until it exits too.
+    stdio: ['ignore', 'pipe', 'pipe', lockFd],
+  })
+  if (result.error || result.status !== 0) throw new Error(`codeburn sessions unavailable for ${file}: ${result.error?.message || result.stderr || result.status}`)
+  let report
+  try { report = JSON.parse(result.stdout) } catch (e) { throw new Error(`unparsable codeburn session report for ${file}: ${e.message}`) }
+  writeCache(file, startedMs, result.stdout)
+  return {started_ms: startedMs, report}
 }
 
 export function sharedSessions({minStartMs, timeoutMs}) {
@@ -98,26 +83,18 @@ export function sharedSessions({minStartMs, timeoutMs}) {
   fs.mkdirSync(dir, {recursive: true, mode: 0o700})
   const file = cacheFile(dir), lock = path.join(dir, 'scan.lock')
   const deadline = Date.now() + timeoutMs
-  for (;;) {
-    let cached = readCache(file, minStartMs)
-    if (cached) return cached
-    const token = tryLock(lock, deadline)
-    if (token) {
-      try {
-        cached = readCache(file, minStartMs)
-        if (cached) return cached
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) throw new Error(`codeburn sessions scan budget exhausted before ${file} could refresh`)
-        const startedMs = Date.now()
-        const result = spawnSync(bin(), ARGS, {encoding: 'utf8', timeout: remaining, maxBuffer: 64 * 1024 * 1024})
-        if (result.error || result.status !== 0) throw new Error(`codeburn sessions unavailable for ${file}: ${result.error?.message || result.stderr || result.status}`)
-        let report
-        try { report = JSON.parse(result.stdout) } catch (e) { throw new Error(`unparsable codeburn session report for ${file}: ${e.message}`) }
-        writeCache(file, startedMs, result.stdout)
-        return {started_ms: startedMs, report}
-      } finally { unlock(lock, token) }
-    }
-    if (Date.now() >= deadline) throw new Error(`codeburn sessions scan held by another process past this read's budget (${lock})`)
-    sleep(100)
-  }
+  const cached = readCache(file, minStartMs)
+  if (cached) return cached
+  const result = spawnSync('python3', [path.join(path.dirname(self), 'fm-codeburn-lock.py'),
+    lock, String(deadline), process.execPath, self, file, String(minStartMs)], {
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  })
+  if (result.error || result.status !== 0) throw new Error(`codeburn sessions unavailable: ${result.error?.message || result.stderr || result.status}`)
+  return JSON.parse(result.stdout)
+}
+
+if (process.argv[1] === self && process.argv[2] === '--locked-scan') {
+  const [file, minStartMs, deadline, lockFd] = process.argv.slice(3)
+  try { console.log(JSON.stringify(scan(file, Number(minStartMs), Number(deadline), Number(lockFd)))) }
+  catch (error) { console.error(error.message); process.exitCode = 1 }
 }

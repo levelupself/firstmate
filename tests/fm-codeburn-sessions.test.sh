@@ -6,6 +6,8 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-codeburn-sessions)
+node "$ROOT/tests/fm-codeburn-sessions-races.mjs" run "$ROOT/bin/fm-codeburn-sessions.mjs" "$TMP_ROOT/races" \
+  || fail 'controlled abandoned-lock recovery races'
 export FM_HOME="$TMP_ROOT/home"
 export CODEX_HOME="$TMP_ROOT/codex"
 export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude"
@@ -101,7 +103,7 @@ FM_CODEBURN_CACHE_TTL=0 "$USAGE" t1 --json >/dev/null || fail 'uncached read fai
 [ "$(scans)" = $((before + 1)) ] || fail 'a zero reuse window still served the shared scan'
 pass 'a zero reuse window forces a fresh scan'
 
-# A scan lock left behind by a dead process is reclaimed rather than wedging reads.
+# Legacy lock contents left by a dead process do not wedge reads.
 sleep 0 & dead=$!
 wait "$dead"
 mkdir -p "$FM_CODEBURN_CACHE_DIR"
@@ -109,18 +111,50 @@ printf '{"pid":%s,"token":"dead","deadline_ms":%s}\n' "$dead" "$(( ($(date +%s) 
 before=$(scans)
 FM_CODEBURN_CACHE_TTL=0 FM_TASK_USAGE_TIMEOUT=10 "$USAGE" t1 --json >/dev/null || fail 'a dead scan lock wedged the read'
 [ "$(scans)" = $((before + 1)) ] || fail 'the read did not rescan after reclaiming a dead lock'
-pass 'a dead process scan lock is reclaimed'
+pass 'a dead process legacy scan lock is reclaimed'
 
 # A read that cannot get the scan inside its budget stops instead of piling on.
-printf '{"pid":%s,"token":"live","deadline_ms":%s}\n' "$$" "$(( ($(date +%s) + 3600) * 1000 ))" > "$FM_CODEBURN_CACHE_DIR/scan.lock"
+LOCK_HOLDER_PID=
+cleanup_holder() {
+  if [ -n "$LOCK_HOLDER_PID" ]; then
+    kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+    wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+  fi
+  fm_test_cleanup
+}
+trap cleanup_holder EXIT
+python3 - "$FM_CODEBURN_CACHE_DIR/scan.lock" "$TMP_ROOT/lock-ready" <<'PY' &
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+with open(sys.argv[2], 'w') as ready:
+    ready.write('ready')
+time.sleep(30)
+PY
+LOCK_HOLDER_PID=$!
+for _ in {1..100}; do
+  [ ! -e "$TMP_ROOT/lock-ready" ] || break
+  sleep 0.05
+done
+[ -e "$TMP_ROOT/lock-ready" ] || fail 'kernel lock holder did not start'
 before=$(scans)
+started=$(node -e 'console.log(Date.now())')
 if FM_CODEBURN_CACHE_TTL=0 FM_TASK_USAGE_TIMEOUT=1 "$USAGE" t1 --json >/dev/null 2>"$TMP_ROOT/busy.err"; then
   fail 'a read ran while another live process held the scan'
 fi
+elapsed=$(( $(node -e 'console.log(Date.now())') - started ))
+[ "$elapsed" -lt 3000 ] || fail "a read exceeded its one-second lock budget: ${elapsed}ms"
 [ "$(scans)" = "$before" ] || fail 'a read scanned while another live process held the scan'
 assert_contains "$(cat "$TMP_ROOT/busy.err")" 'codeburn' 'a busy scan names codeburn in its refusal'
-rm -f "$FM_CODEBURN_CACHE_DIR/scan.lock"
 pass 'a read waiting on a live scan holder stops at its budget without scanning'
+
+# Kernel ownership disappears on process exit without deleting its inode.
+kill "$LOCK_HOLDER_PID"
+wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+LOCK_HOLDER_PID=
+FM_CODEBURN_CACHE_TTL=0 "$USAGE" t1 --json >/dev/null || fail 'an abandoned kernel lock wedged the read'
+[ "$(scans)" = $((before + 1)) ] || fail 'a read did not refresh after the kernel lock owner exited'
+pass 'an abandoned kernel scan lock releases without pathname reclamation'
 
 # The fleet snapshot over every task triggers at most one full scan.
 rm -rf "$FM_CODEBURN_CACHE_DIR"
