@@ -109,7 +109,7 @@ wake() {
 }
 
 _hb_surfaced_path() {
-  printf '%s/.hb-surfaced-%s' "$STATE" "$(printf '%s' "$1" | tr ':/.' '___')"
+  printf '%s/.hb-surfaced-%s' "$STATE" "$(fm_supervision_marker_key "$1")"
 }
 
 # Record a captain-relevant status after its durable wake has been enqueued.

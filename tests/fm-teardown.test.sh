@@ -54,6 +54,8 @@ set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-supervision-marker-lib.sh
+. "$ROOT/bin/fm-supervision-marker-lib.sh"
 # shellcheck source=tests/pool-helpers.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/pool-helpers.sh"
 fm_git_identity fmtest fmtest@example.invalid
@@ -2212,7 +2214,7 @@ case "\${1:-} \${2:-}" in
 esac
 SH
   chmod +x "$case_dir/fakebin/herdr"
-  marker="$case_dir/state/.herdr-escalated-default_wG_pQ"
+  marker="$case_dir/state/.herdr-escalated-$(fm_supervision_marker_key default:wG:pQ)"
   : > "$marker"
 
   run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" \
@@ -4841,6 +4843,11 @@ if [ "${1:-}" = --work-safety ]; then
     *) fail "expected --work-safety edit|commit|claude|generated|retry|independent|tracked" ;;
   esac
   exit $?
+fi
+
+if [ "${1:-}" = --herdr-marker ]; then
+  test_herdr_teardown_clears_escalation_marker
+  exit 0
 fi
 
 test_build_output_pruning

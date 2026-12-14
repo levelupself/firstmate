@@ -442,7 +442,7 @@ busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-coun
 # every poll. Advances the stale suppressor to <hash> and flags the key paused.
 handle_paused_stale() {  # <window> <task> <hash>
   local win=$1 task=$2 h=$3 key reason
-  key=$(printf '%s' "$win" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$win")
   printf '%s' "$h" > "$STATE/.stale-$key"
   : > "$STATE/.paused-$key"
   rm -f "$STATE/.stale-since-$key" "$STATE/.wedge-escalations-$key"
@@ -461,7 +461,7 @@ handle_paused_stale() {  # <window> <task> <hash>
 # PAUSE_AGE to the status file's age for the caller's reason and triage line.
 pause_resurface_due() {  # <window> <task>
   local win=$1 task=$2 key mtime
-  key=$(printf '%s' "$win" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$win")
   mtime=$(stat_mtime "$STATE/$task.status")
   case "$mtime" in ''|*[!0-9]*) mtime=$(date +%s) ;; esac
   PAUSE_AGE=$(( $(date +%s) - mtime ))
@@ -481,7 +481,7 @@ busy_park_check() {  # <window> <task> <hash>
     handle_paused_stale "$win" "$task" "$h"
     return 0
   fi
-  key=$(printf '%s' "$win" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$win")
   rm -f "$STATE/.stale-since-$key" "$STATE/.wedge-escalations-$key"
   if pause_resurface_due "$win" "$task"; then
     fm_wake_append stale "$win" "stale: $win" || exit 1
@@ -527,17 +527,13 @@ capture_failure_check() {  # <window> <task> <kind> <key>
 
 clear_pause_state() {  # <window>
   local win=$1 key
-  key=${win//:/_}
-  key=${key//\//_}
-  key=${key//./_}
+  key=$(fm_supervision_marker_key "$win")
   rm -f "$STATE/.paused-$key" "$STATE/.paused-rechecked-$key" "$STATE/.paused-resurfaced-$key"
 }
 
 clear_pause_tracking() {  # <window>
   local win=$1 key
-  key=${win//:/_}
-  key=${key//\//_}
-  key=${key//./_}
+  key=$(fm_supervision_marker_key "$win")
   clear_pause_state "$win"
   rm -f "$STATE/.stale-$key" "$STATE/.stale-since-$key" "$STATE/.wedge-escalations-$key"
 }
@@ -558,9 +554,7 @@ clear_pause_tracking() {  # <window>
 # harness-busy evidence; consume its verdict here without reinterpreting liveness.
 pause_state_class() {  # <window> <task>
   local win=$1 task=$2 key last recheck_file class
-  key=${win//:/_}
-  key=${key//\//_}
-  key=${key//./_}
+  key=$(fm_supervision_marker_key "$win")
   last=$(last_status_line "$STATE/$task.status")
   recheck_file="$STATE/.paused-rechecked-$key"
   if ! status_is_paused_or_captain_held "$last"; then
@@ -590,7 +584,7 @@ pause_state_class() {  # <window> <task>
 # per-hash bookkeeping.
 surface_nonterminal_stale() {  # <window> <hash>
   local win=$1 h=$2 key
-  key=$(printf '%s' "$win" | tr ':/.' '___')
+  key=$(fm_supervision_marker_key "$win")
   fm_wake_append stale "$win" "stale: $win" || exit 1
   printf '%s' "$h" > "$STATE/.stale-$key"
   rm -f "$STATE/.stale-since-$key" "$STATE/.paused-$key" "$STATE/.paused-rechecked-$key" "$STATE/.paused-resurfaced-$key"
@@ -639,7 +633,7 @@ scan_signals() {
 # and re-announcement, drain-time deduplication, and the handled acknowledgement
 # keep their existing owners untouched.
 procevent_surfaced_marker() {  # <queue-key>
-  printf '%s/.seen-procevent-%s' "$STATE" "$(printf '%s' "$1" | LC_ALL=C od -An -tx1 | tr -d ' \n')"
+  printf '%s/.seen-procevent-%s' "$STATE" "$(fm_supervision_marker_key "$1")"
 }
 
 procevent_surface_after_output() {
@@ -1287,9 +1281,7 @@ EOF
   while IFS= read -r w; do
     kind=$(window_kind "$w")
     task=$(window_to_task "$w" "$STATE")
-    key=${w//:/_}
-    key=${key//\//_}
-    key=${key//./_}
+    key=$(fm_supervision_marker_key "$w")
     last=$(last_status_line "$STATE/$task.status")
     if ! status_is_paused_or_captain_held "$last" && [ -e "$STATE/.paused-$key" ]; then
       clear_pause_tracking "$w"
@@ -1303,7 +1295,6 @@ EOF
     fi
     rm -f "$STATE/.capture-since-$key" "$STATE/.capture-surfaced-$key"
     h=$(printf '%s' "$tail40" | hash_pane)
-    key=$(printf '%s' "$w" | tr ':/.' '___')
     hf="$STATE/.hash-$key"
     cf="$STATE/.count-$key"
     sf="$STATE/.stale-$key"
