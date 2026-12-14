@@ -103,7 +103,7 @@ ok - alias definitions cannot hide PID writes or rewrite signal commands
 ```
 
 The script exited zero with 24 passing test groups.
-The alias group checks eight denials through the real command checker: alias writers defined before and after child capture, replacement of `kill` with both variable and direct-child operands, a renamed signal command, conditional and nested builtin definitions, and a dynamic alias definition.
+The alias group checks nine denials through the real command checker: alias writers defined before and after child capture, replacement of `kill` with both variable and direct-child operands, a renamed signal command, conditional and nested builtin definitions, a dynamic alias definition, and an ANSI-C-quoted signal command.
 Six allowed controls retain direct child bind/use, read-only alias queries, and nonsignalling alias operations.
 Submitted alias programs are decision inputs only and are never executed.
 The generated Claude, OpenCode, and Pi transport checks also pass; this does not refresh live vendor-hook or terminal-backend evidence.

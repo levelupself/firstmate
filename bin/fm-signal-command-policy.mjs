@@ -619,7 +619,7 @@ function deny(code, detail = "") {
 function decision(command, scope = "") {
   const analysis = newAnalysis();
   analyzeProgram(command, analysis);
-  if (analysis.aliasDefinitions && mentionsSignalTool(command)) return deny("signal-unprovable-target", "alias definitions can rewrite signal commands or their target bindings; submit the signal separately without alias definitions");
+  if (analysis.aliasDefinitions && (analysis.sends.length > 0 || mentionsSignalTool(command))) return deny("signal-unprovable-target", "alias definitions can rewrite signal commands or their target bindings; submit the signal separately without alias definitions");
   if (analysis.unprovable) return deny("signal-unprovable-target");
   if (analysis.unclassifiable) return deny("signal-unclassifiable");
   if (analysis.sends.length === 0) return { decision: "allow" };
