@@ -58,7 +58,7 @@ verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repea
 
 # --- fake session provider --------------------------------------------------
 #
-# A tmux stub whose whole model is four files under $FM_FAKE_DIR:
+# A tmux stub whose model lives in files under $FM_FAKE_DIR:
 #   command  the pane's foreground process name, which IS the agent-state
 #            classifier's input (bin/backends/tmux.sh).
 #   cwd      the pane's current path.
@@ -67,11 +67,10 @@ verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repea
 #   keys     every named key send, one per line.
 #   pane     optional capture-pane override, for an adapter whose busy verdict
 #            is read from the rendered tail.
-# Two transitions make it a lifecycle model rather than a recorder: a literal
-# that is the harness's exit command flips `command` to a shell (the agent
-# stopped), and a literal carrying a launch brief flips it to the value in
-# `becomes` (a new agent came up). FM_FAKE_NEVER_DIES suppresses the first, so
-# a stubborn agent can be tested too.
+# Literal writes append to `composer`; only Enter submits its contents and
+# changes `command` when the harness accepts an exit command.
+# FM_FAKE_NEVER_DIES models a stubborn agent; FM_FAKE_SUPPRESS_ENTER models
+# swallowed submission without changing the process or composer.
 make_tmux_stub() {  # <dir> -> echoes fakebin dir
   local dir=$1 fb="$1/fakebin"
   mkdir -p "$fb"
@@ -94,29 +93,33 @@ case "${1:-}" in
     payload=${1:-}
     if [ "$literal" = 1 ]; then
       printf '%s\n' "$payload" >> "$D/literal"
-      if [ -z "${FM_FAKE_NEVER_DIES:-}" ] \
-         && { [ "$payload" = /exit ] || [ "$payload" = /quit ]; }; then
-        printf 'zsh' > "$D/command"
-      fi
-      case "$payload" in
-        *'encode launch-brief'*) cat "$D/becomes" > "$D/command" ;;
-      esac
+      printf '%s' "$payload" >> "$D/composer"
     else
-      printf '%s\n' "$payload" >> "$D/keys"
-      if [ "$payload" = Enter ] && [ -n "${FM_FAKE_SUPPRESS_ENTER:-}" ]; then
-        exit 0
-      fi
-      if [ -n "${FM_FAKE_INTERRUPT_STOPS_AGENT:-}" ] \
-         && { [ "$payload" = Escape ] || [ "$payload" = C-c ]; }; then
-        printf 'zsh' > "$D/command"
-      fi
-      if [ "$payload" = Escape ] && [ -n "${FM_FAKE_MUSE_LOG:-}" ]; then
-        if [ -n "${FM_FAKE_MUSE_DISAPPEAR_BEFORE_ACK:-}" ]; then
-          : > "$D/muse-ack-pending"
-        else
-          printf '%s\n' '{"schema_version":1,"payload_type":"runtime.session","payload":{"kind":"run","run_id":"run-1","event":{"kind":"terminal","terminal":"cancelled","reason":null}}}' >> "$FM_FAKE_MUSE_LOG"
+      for payload in "$@"; do
+        printf '%s\n' "$payload" >> "$D/keys"
+        if [ "$payload" = Enter ]; then
+          [ -z "${FM_FAKE_SUPPRESS_ENTER:-}" ] || continue
+          submitted=$(cat "$D/composer")
+          : > "$D/composer"
+          if [ -z "${FM_FAKE_NEVER_DIES:-}" ] \
+             && { [ "$submitted" = /exit ] || [ "$submitted" = /quit ]; }; then
+            printf 'zsh' > "$D/command"
+          fi
+        elif [ "$payload" = C-u ]; then
+          : > "$D/composer"
         fi
-      fi
+        if [ -n "${FM_FAKE_INTERRUPT_STOPS_AGENT:-}" ] \
+           && { [ "$payload" = Escape ] || [ "$payload" = C-c ]; }; then
+          printf 'zsh' > "$D/command"
+        fi
+        if [ "$payload" = Escape ] && [ -n "${FM_FAKE_MUSE_LOG:-}" ]; then
+          if [ -n "${FM_FAKE_MUSE_DISAPPEAR_BEFORE_ACK:-}" ]; then
+            : > "$D/muse-ack-pending"
+          else
+            printf '%s\n' '{"schema_version":1,"payload_type":"runtime.session","payload":{"kind":"run","run_id":"run-1","event":{"kind":"terminal","terminal":"cancelled","reason":null}}}' >> "$FM_FAKE_MUSE_LOG"
+          fi
+        fi
+      done
     fi
     exit 0 ;;
   display-message)
@@ -129,7 +132,13 @@ case "${1:-}" in
     done
     printf '%%1\n'; exit 0 ;;
   capture-pane)
-    if [ -f "$D/pane" ]; then cat "$D/pane"; else printf '╭────╮\n│    │\n╰────╯\n'; fi
+    if [ -f "$D/pane" ]; then
+      cat "$D/pane"
+    else
+      content="  $(cat "$D/composer")  "
+      border=${content//?/─}
+      printf '╭%s╮\n│%s│\n╰%s╯\n' "$border" "$content" "$border"
+    fi
     exit 0 ;;
   list-windows)
     if [ -f "$D/windows" ]; then cat "$D/windows"; fi
@@ -158,8 +167,8 @@ new_case() {
   mkdir -p "$dir/home/state" "$dir/home/data" "$dir/fake"
   : > "$dir/fake/literal"
   : > "$dir/fake/keys"
+  : > "$dir/fake/composer"
   printf 'zsh' > "$dir/fake/command"
-  printf 'claude' > "$dir/fake/becomes"
   make_tmux_stub "$dir" >/dev/null
   printf '%s\n' "$dir"
 }

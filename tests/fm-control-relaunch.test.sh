@@ -46,9 +46,9 @@ relaunch_cleanup() {
 }
 trap relaunch_cleanup EXIT
 
-# The same lifecycle-modelling tmux stub as tests/fm-control.test.sh: the
-# harness's exit command stops the agent, and a launch-brief literal starts the
-# harness named in `becomes`.
+# Like tests/fm-control.test.sh, typing fills a composer and Enter submits it.
+# Shell submissions execute the rendered launch against fake agent binaries;
+# only an executed binary can report the replacement as running.
 make_tmux_stub() {  # <dir>
   local fb="$1/fakebin"
   mkdir -p "$fb"
@@ -74,34 +74,58 @@ case "${1:-}" in
         case "$payload" in *'encode launch-brief'*) payload=") $payload" ;; esac
       fi
       printf '%s\n' "$payload" >> "$D/literal"
-      case "$payload" in
-        /exit|/quit)
-          printf 'zsh' > "$D/command"
-          [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
-          ;;
-        *'encode launch-brief'*)
-          cat "$D/becomes" > "$D/command"
-          [ -z "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ] || exit 1
-          ;;
-      esac
+      printf '%s' "$payload" >> "$D/composer"
     else
-      printf '%s\n' "$payload" >> "$D/keys"
-      if [ "$payload" = Enter ] \
-         && [ -n "${FM_FAKE_SUPPRESS_LAUNCH_ENTER:-}" ] \
-         && [ "$(cat "$D/command")" = zsh ]; then
-        exit 0
-      fi
-      case "$payload" in
-        'export GOTMPDIR='*)
-          if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
-            : > "$FM_FAKE_TRACE_PREPARE"
-            while [ ! -e "$FM_FAKE_META_WRITER_READY" ]; do /bin/sleep 0.01; done
-          fi
-          ;;
-        'export TRACEPARENT='*)
-          [ -z "${FM_FAKE_TRACE_EXPORTED:-}" ] || : > "$FM_FAKE_TRACE_EXPORTED"
-          ;;
-      esac
+      for payload in "$@"; do
+        printf '%s\n' "$payload" >> "$D/keys"
+        case "$payload" in
+          Enter)
+            if [ -n "${FM_FAKE_SUPPRESS_LAUNCH_ENTER:-}" ] \
+               && [ "$(cat "$D/command")" = zsh ]; then
+              continue
+            fi
+            submitted=$(cat "$D/composer")
+            : > "$D/composer"
+            case "$(cat "$D/command")" in
+              zsh)
+                # Exports and launch commands share the terminal shell's environment.
+                # Replaying prior exports is sufficient for these fixture commands.
+                (cd "$(cat "$D/cwd")" && bash -c "$(cat "$D/shell-env")
+$submitted") >> "$D/shell-output" 2>&1 || true
+                case "$submitted" in
+                  export*) printf '%s\n' "$submitted" >> "$D/shell-env" ;;
+                esac
+                if [ -e "$D/agent-started" ] \
+                   && [ -n "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ]; then
+                  exit 1
+                fi
+                ;;
+              *)
+                case "$submitted" in
+                  /exit|/quit)
+                    printf 'zsh' > "$D/command"
+                    [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
+                    ;;
+                esac
+                ;;
+            esac
+            ;;
+          C-u) : > "$D/composer" ;;
+          Escape|C-c) ;;
+          *) printf '%s' "$payload" >> "$D/composer" ;;
+        esac
+        case "$payload" in
+          'export GOTMPDIR='*)
+            if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
+              : > "$FM_FAKE_TRACE_PREPARE"
+              while [ ! -e "$FM_FAKE_META_WRITER_READY" ]; do /bin/sleep 0.01; done
+            fi
+            ;;
+          'export TRACEPARENT='*)
+            [ -z "${FM_FAKE_TRACE_EXPORTED:-}" ] || : > "$FM_FAKE_TRACE_EXPORTED"
+            ;;
+        esac
+      done
     fi
     exit 0 ;;
   display-message)
@@ -119,12 +143,28 @@ case "${1:-}" in
       esac
     done
     printf 'fakepane\n'; exit 0 ;;
-  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  capture-pane)
+    content="  $(cat "$D/composer")  "
+    border=${content//?/─}
+    printf '╭%s╮\n│%s│\n╰%s╯\n' "$border" "$content" "$border"
+    exit 0 ;;
   list-windows) [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
 esac
 exit 0
 SH
   chmod +x "$fb/tmux"
+  local harness
+  for harness in claude codex grok; do
+    cat > "$fb/$harness" <<'SH'
+#!/usr/bin/env bash
+# The process name comes from the executable actually invoked, never a marker.
+name=${0##*/}
+printf '%s' "$name" > "$FM_FAKE_DIR/command"
+printf '%s\n' "$name" >> "$FM_FAKE_DIR/agent-started"
+printf '%s\n' "$@" > "$FM_FAKE_DIR/agent-args"
+SH
+    chmod +x "$fb/$harness"
+  done
   cat > "$fb/sleep" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -138,8 +178,9 @@ new_case() {
   mkdir -p "$dir/home/state" "$dir/home/data" "$dir/fake"
   : > "$dir/fake/literal"
   : > "$dir/fake/keys"
+  : > "$dir/fake/composer"
+  : > "$dir/fake/shell-env"
   printf 'claude' > "$dir/fake/command"
-  printf 'claude' > "$dir/fake/becomes"
   printf '%s\n' "fm-$id" > "$dir/fake/windows"
   make_tmux_stub "$dir"
   printf '%s\n' "$dir"
@@ -289,7 +330,8 @@ test_relaunch_rejects_invalid_launch_syntax() {
     run_control "$dir" rl-invalid relaunch --note "launch syntax was corrupted"); rc=$?
   expect_code 1 "$rc" "invalid launch syntax must fail even when its expected marker survives"$'\n'"$out"
   assert_grep "encode launch-brief" "$dir/fake/literal" "the corrupted launch must retain the marker"
-  assert_grep '^\)' "$dir/fake/literal" "the delivered launch must contain the syntax fault"
+  grep -q '^)' "$dir/fake/literal" || fail "the delivered launch must contain the syntax fault"
+  assert_grep "syntax error" "$dir/fake/shell-output" "the shell must reject the corrupted launch"
   [ "$(cat "$dir/fake/command")" = zsh ] \
     || fail "an invalid launch must leave the shell running"
   [ ! -e "$dir/fake/agent-started" ] || fail "an invalid launch executed the fake agent"
@@ -307,6 +349,10 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   out=$(run_control "$dir" rl1 relaunch --note "stopped mid-refactor"); rc=$?
   expect_code 0 "$rc" "a same-harness relaunch should succeed"$'\n'"$out"
   assert_contains "$out" "relaunched rl1 harness=claude from=claude" "the outcome should name the transition"
+  [ "$(cat "$dir/fake/agent-started")" = claude ] \
+    || fail "the rendered command must execute the replacement binary"
+  assert_grep "stopped mid-refactor" "$dir/fake/agent-args" \
+    "the rendered command must deliver the progress note to the replacement"
   [ "$(meta_field "$dir" rl1 window)" = "fmses:fm-rl1" ] \
     || fail "the endpoint must be reused, not recreated"
   [ "$(meta_field "$dir" rl1 worktree)" = "$dir/wt" ] \
@@ -476,7 +522,6 @@ test_harness_switch_moves_the_record_and_clears_prior_wiring() {
   mkdir -p "$dir/wt/.claude"
   printf '{"hooks":{}}\n' > "$dir/wt/.claude/settings.local.json"
   : > "$dir/home/state/rl4.turn-progress"
-  printf 'codex' > "$dir/fake/becomes"
   out=$(run_control "$dir" rl4 relaunch --harness codex --note "switching runtime"); rc=$?
   expect_code 0 "$rc" "a harness switch should succeed"$'\n'"$out"
   assert_contains "$out" "harness=codex from=claude" "the outcome should name both harnesses"
@@ -498,7 +543,6 @@ test_harness_switch_does_not_carry_the_old_profile_axes() {
   sed 's/^model=default$/model=opus/; s/^effort=default$/effort=xhigh/' \
     "$dir/home/state/rl5.meta" > "$dir/home/state/rl5.meta.tmp"
   mv "$dir/home/state/rl5.meta.tmp" "$dir/home/state/rl5.meta"
-  printf 'codex' > "$dir/fake/becomes"
   out=$(run_control "$dir" rl5 relaunch --harness codex --note "switching runtime"); rc=$?
   expect_code 0 "$rc" "a harness switch should succeed"$'\n'"$out"
   [ "$(meta_field "$dir" rl5 model)" = default ] \
@@ -611,7 +655,6 @@ test_prior_harness_turnend_registry_entry_is_cleared() {
   auth="$dir/grokhome/hooks/fm-turn-end.d/fm.abcdefabcdef"
   printf '%s\n' "$dir/home/state/rl9.turn-ended" > "$auth"
   printf 'grok' > "$dir/fake/command"
-  printf 'grok' > "$dir/fake/becomes"
   run_control "$dir" rl9 relaunch --note "restart on the same runtime" >/dev/null
   [ ! -e "$auth" ] \
     || fail "the previous incarnation's turn-end registry entry must not outlive it"
@@ -690,7 +733,6 @@ test_secondmate_relaunch_picks_up_the_configured_harness_pin() {
   } > "$home/state/sm3.meta"
   printf '%s\n' "fm-sm3" > "$dir/fake/windows"
   printf '%s' "$dir/smhome" > "$dir/fake/cwd"
-  printf 'codex' > "$dir/fake/becomes"
   out=$(run_control "$dir" sm3 relaunch); rc=$?
   expect_code 0 "$rc" "a configured secondmate harness should relaunch"$'\n'"$out"
   [ "$(journal_field "$dir" sm3 to_harness)" = codex ] \
@@ -729,7 +771,6 @@ test_secondmate_relaunch_ignores_invalid_configured_effort_before_stop() {
   } > "$home/state/sm6.meta"
   printf '%s\n' "fm-sm6" > "$dir/fake/windows"
   printf '%s' "$dir/smhome" > "$dir/fake/cwd"
-  printf 'codex' > "$dir/fake/becomes"
   out=$(run_control "$dir" sm6 relaunch); rc=$?
   expect_code 0 "$rc" "an invalid configured effort should be ignored before stop"$'\n'"$out"
   assert_contains "$out" "effort token 'impossible'" \
@@ -808,7 +849,6 @@ test_explicit_secondmate_harness_ignores_configured_profile_axes() {
   } > "$home/state/sm4.meta"
   printf '%s\n' "fm-sm4" > "$dir/fake/windows"
   printf '%s' "$dir/smhome" > "$dir/fake/cwd"
-  printf 'codex' > "$dir/fake/becomes"
   out=$(run_control "$dir" sm4 relaunch --harness codex); rc=$?
   expect_code 0 "$rc" "an explicit secondmate harness should relaunch"$'\n'"$out"
   [ "$(meta_field "$dir" sm4 model)" = default ] \
@@ -1029,10 +1069,11 @@ test_post_publication_launch_failure_keeps_the_new_record() {
   local dir out rc
   dir=$(new_case published rl24)
   add_ship_task "$dir" rl24 claude
-  printf 'codex' > "$dir/fake/becomes"
   out=$(FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START=1 \
     run_control "$dir" rl24 relaunch --harness codex --note "keep the published record"); rc=$?
   expect_code 1 "$rc" "a post-publication launch failure should fail closed"$'\n'"$out"
+  [ "$(cat "$dir/fake/agent-started")" = codex ] \
+    || fail "the replacement must execute before the launch acknowledgement is lost"
   [ "$(meta_field "$dir" rl24 harness)" = codex ] \
     || fail "a published replacement record must not be rewritten to the prior harness"
   [ -n "$(meta_field "$dir" rl24 control_relaunch_tx)" ] \
@@ -1048,23 +1089,20 @@ test_stop_transport_failure_reconciles_a_dead_agent() {
   add_ship_task "$dir" rl25 claude
   out=$(FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP=1 \
     run_control "$dir" rl25 relaunch --note "preserve this after stop"); rc=$?
-  expect_code 1 "$rc" "a stop transport failure should fail closed"$'\n'"$out"
-  [ "$(cat "$dir/fake/command")" = zsh ] || fail "the fixture should stop the old agent before reporting transport failure"
-  [ "$(journal_field "$dir" rl25 phase)" = failed:stopping ] \
-    || fail "the journal should retain the pre-stop phase on a partial stop"
-  [ "$(journal_field "$dir" rl25 rollback)" = prior-record-kept-agent-dead ] \
-    || fail "rollback should reconcile the observed dead agent"
-  assert_contains "$out" "no agent is running" "the failure should report the reconciled dead state"
+  expect_code 0 "$rc" "a lost Enter acknowledgement should reconcile the actual stopped agent"$'\n'"$out"
+  [ "$(cat "$dir/fake/agent-started")" = claude ] \
+    || fail "the replacement should execute after the old agent's stop is confirmed"
+  [ "$(journal_field "$dir" rl25 phase)" = complete ] \
+    || fail "a verified stop and replacement should complete despite the lost Enter acknowledgement"
   assert_grep "preserve this after stop" "$dir/home/data/rl25/brief.md" \
     "the progress note should survive once the old agent has stopped"
-  pass "fm-control relaunch: partial stop reconciles actual agent state"
+  pass "fm-control relaunch: an accepted stop survives a lost Enter acknowledgement"
 }
 
 test_complete_journal_failure_rolls_back_from_durable_phase() {
   local dir out rc real_mv
   dir=$(new_case completejournal rl27)
   add_ship_task "$dir" rl27 claude
-  printf 'codex' > "$dir/fake/becomes"
   real_mv=$(command -v mv)
   make_mv_failure_stub "$dir"
   out=$(FM_REAL_MV="$real_mv" FM_FAKE_COMPLETE_JOURNAL_MV_FAIL=1 \
