@@ -450,6 +450,8 @@ fm_inventory_fixture_cli() {
       case "$FM_FAKE_INVENTORY" in
         unreadable) return 1 ;;
         malformed) printf '{broken\n'; return 0 ;;
+        empty) return 0 ;;
+        multiple) printf '[]\n{}\n'; return 0 ;;
         empty-object) printf '{}\n'; return 0 ;;
         invalid-entry)
           case "$BACKEND" in
@@ -508,6 +510,14 @@ SH
       assert_grep 'return ' "$FAKEBIN_DIR/tmux.lifecycle" "$backend/$evidence: proven removal did not release lease"
       if [ "$evidence" = replacement ]; then
         assert_grep 'replacement' "$HOME_DIR/endpoint" "$backend: same-named replacement was removed"
+        case "$backend" in
+          zellij)
+            assert_grep 'close-pane --pane-id 101' "$HOME_DIR/inventory.log" 'zellij close lost original pane identity'
+            assert_no_grep 'close-pane --pane-id 202' "$HOME_DIR/inventory.log" 'zellij closed replacement identity' ;;
+          cmux)
+            assert_grep 'close-workspace --workspace workspace-original' "$HOME_DIR/inventory.log" 'cmux close lost original workspace identity'
+            assert_no_grep 'close-workspace --workspace workspace-new' "$HOME_DIR/inventory.log" 'cmux closed replacement identity' ;;
+        esac
       fi ;;
     *)
       assert_present "$HOME_DIR/endpoint" "$backend/$evidence: fixture lost surviving endpoint"
@@ -519,7 +529,7 @@ SH
 }
 
 for abort_backend in zellij cmux; do
-  for abort_evidence in unreadable malformed empty-object invalid-entry present absent replacement; do
+  for abort_evidence in unreadable malformed empty multiple empty-object invalid-entry present absent replacement; do
     (test_abort_inventory_evidence "$abort_backend" "$abort_evidence") || exit 1
   done
 done

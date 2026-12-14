@@ -135,7 +135,8 @@ test_failure_retry() {
   assert_present "$CASE/remote-retired" "$fault: failure did not occur after remote success"
   [ "$RC" -ne 0 ] || fail "$fault: retirement falsely reported success"
   assert_present "$CASE/injected" "$fault: intended I/O failure was not exercised"
-  cmp -s "$CASE/original.meta" "$CASE/state/ios.meta" || fail "$fault: retry metadata changed or vanished"
+  grep -v '^remote_retirement_route=' "$CASE/state/ios.meta" > "$CASE/retry.meta"
+  cmp -s "$CASE/original.meta" "$CASE/retry.meta" || fail "$fault: retry identity changed or vanished"
   cmp -s "$CASE/original.registry" "$CASE/data/secondmates.md" || fail "$fault: route changed or vanished"
   if [ "$fault" = remove ]; then
     assert_present "$CASE/state/pending-replies/a-retiring" 'failed removal consumed pending reply'
@@ -191,6 +192,41 @@ test_final_failure_retry() {
   pass "$fault: identical retry finishes local finalization after route publication"
 }
 
+# A completion receipt is local finalization authority for exactly one task
+# route. It cannot replace a changed, ambiguous, or unavailable registration.
+test_finalization_refuses_changed_identity() {
+  local change=$1 field
+  make_case "identity-$change"
+  run_teardown meta-remove
+  [ "$RC" -ne 0 ] || fail 'identity setup did not stop after publication'
+  assert_present "$CASE/injected" 'identity setup missed final metadata removal'
+  case "$change" in
+    host|root|home)
+      case "$change" in host) field=remote_host ;; root) field=remote_root ;; home) field=home ;; esac
+      awk -F= -v key="$field" '$1 == key { $0=$0 "-changed" } { print }' "$CASE/state/ios.meta" > "$CASE/changed.meta"
+      mv "$CASE/changed.meta" "$CASE/state/ios.meta" ;;
+    receipt)
+      grep -v '^remote_retirement_route=' "$CASE/state/ios.meta" > "$CASE/changed.meta"
+      mv "$CASE/changed.meta" "$CASE/state/ios.meta" ;;
+    replacement)
+      sed 's/host: remote-mac/host: replacement-mac/' "$CASE/original.registry" > "$CASE/data/secondmates.md" ;;
+    duplicate)
+      cat "$CASE/original.registry" "$CASE/original.registry" > "$CASE/data/secondmates.md" ;;
+    malformed) printf '%s\n' '- ios - malformed route' > "$CASE/data/secondmates.md" ;;
+    unavailable) rm "$CASE/data/secondmates.md" ;;
+    unresolved) printf 'task_id=ios\nphase=pending\n' > "$CASE/state/pending-replies/new-reply" ;;
+  esac
+  cp "$CASE/state/ios.meta" "$CASE/before-retry.meta"
+  run_teardown
+  [ "$RC" -ne 0 ] || fail "$change: finalization accepted changed retry authority"
+  cmp -s "$CASE/before-retry.meta" "$CASE/state/ios.meta" || fail "$change: refused retry consumed identity"
+  [ "$(wc -l < "$CASE/remote.log" | tr -d ' ')" = 1 ] || fail "$change: refused retry contacted a remote"
+  if [ "$change" = unresolved ]; then
+    assert_present "$CASE/state/pending-replies/new-reply" 'finalization discarded a new unresolved reply'
+  fi
+  pass "$change: remote finalization refuses changed or unavailable retry authority"
+}
+
 failures=0
 (test_unrelated_last) || failures=$((failures + 1))
 for fault in remove read rename stage; do
@@ -201,5 +237,8 @@ done
 for fault in final-remove meta-remove; do
   (test_final_failure_retry "$fault") || failures=$((failures + 1))
 done
+for change in host root home receipt replacement duplicate malformed unavailable unresolved; do
+  (test_finalization_refuses_changed_identity "$change") || failures=$((failures + 1))
+done
 [ "$failures" -eq 0 ] || { printf '%s cases failed\n' "$failures"; exit 1; }
-printf 'ALL TESTS PASSED (9 cases)\n'
+printf 'ALL TESTS PASSED (18 cases)\n' 

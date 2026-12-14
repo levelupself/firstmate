@@ -404,6 +404,21 @@ fm_backend_cmux_surface_exists() {  # <workspace_id> <surface_id>
     | jq -e --arg s "$sfid" '[.panes[]? | select(.surface_ids // [] | index($s))] | length > 0' >/dev/null 2>&1
 }
 
+# Abort closes the exact creation-returned workspace, so only a complete,
+# valid workspace inventory can prove its retirement. Never recover by title.
+fm_backend_cmux_endpoint_confirmed_gone() {  # <target>
+  local inventory
+  fm_backend_cmux_parse_target "$1" || return 1
+  inventory=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 1
+  printf '%s' "$inventory" | jq -e -s --arg workspace "$FM_BACKEND_CMUX_WORKSPACE" '
+    length == 1 and (.[0] |
+    type == "object" and (.workspaces | type == "array") and
+    all(.workspaces[]; type == "object" and (.id | type == "string" and length > 0)) and
+    all(.workspaces[]; .id != $workspace)
+    )
+  ' >/dev/null 2>&1
+}
+
 # fm_backend_cmux_target_ready: parse the target and verify it is live via
 # fm_backend_cmux_surface_exists (never read-screen - see that function's
 # header for the fresh-surface pitfall this avoids). When the caller knows

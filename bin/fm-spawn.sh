@@ -1011,7 +1011,10 @@ spawn_cleanup_fresh_endpoint() {
       ;;
     zellij|cmux)
       fm_backend_kill "$BACKEND" "$SPAWN_FRESH_ENDPOINT" 2>/dev/null || true
-      ! fm_backend_target_exists "$BACKEND" "$SPAWN_FRESH_ENDPOINT"
+      case "$BACKEND" in
+        zellij) fm_backend_zellij_endpoint_confirmed_gone "$SPAWN_FRESH_ENDPOINT" ;;
+        cmux) fm_backend_cmux_endpoint_confirmed_gone "$SPAWN_FRESH_ENDPOINT" ;;
+      esac
       ;;
     *) return 1 ;;
   esac
@@ -1116,7 +1119,7 @@ spawn_abort_cleanup() {
   # A failed close must not return a copy out from under a surviving shell.
   if [ -n "$SPAWN_FRESH_ENDPOINT" ]; then
     if ! spawn_cleanup_fresh_endpoint; then
-      echo "warning: could not confirm removal of fresh endpoint $SPAWN_FRESH_ENDPOINT after the failed spawn of $ID; retaining the pool lease for recovery" >&2
+      echo "warning: could not confirm removal of fresh endpoint $SPAWN_FRESH_ENDPOINT after the failed spawn of $ID; retaining the pool lease ${SPAWN_POOL_LEASE_ID:-<none>} at ${SPAWN_POOL_LEASE_PATH:-<none>} for recovery; close that exact endpoint and verify its absence before returning the copy" >&2
       SPAWN_POOL_LEASE_RETURN_ON_ABORT=0
     fi
     SPAWN_FRESH_ENDPOINT=

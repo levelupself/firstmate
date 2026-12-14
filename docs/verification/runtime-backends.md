@@ -192,6 +192,9 @@ ok - real Herdr: repaired identical retry publishes and retains its new endpoint
 ```
 
 The tmux fixture also verifies cleanup precedes copy return and an identical repaired retry succeeds.
+The same spawn-abort fixture was extended on 2026-12-14 with stubbed Zellij and cmux transport; no live Zellij or cmux operation is claimed by that regression.
+It verifies lease retention for unreadable, malformed, empty, multiple-document, wrong-schema, and still-present inventories, plus lease return after confirmed absence while preserving a replacement with the same name.
+The adapters own the strict absence predicates; `bin/fm-backend.sh`'s cheaper liveness predicate remains unsuitable as removal evidence.
 The Herdr regression uses real endpoint creation, shell cwd answers, and removal while its shim models failed pool entry and a stale reported cwd.
 Every real Herdr operation passes through `bin/fm-herdr-lab.sh`, and successful completion requires its unchanged-default-session tripwire.
 These checks exercise backend ownership independently of interactive harness rendering.

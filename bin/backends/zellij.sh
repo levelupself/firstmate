@@ -287,6 +287,23 @@ fm_backend_zellij_pane_exists() {  # <session> <pane_id>
     | jq -e --argjson p "$pane_id" '[.[]? | select(.id == $p and .is_plugin == false)] | length > 0' >/dev/null 2>&1
 }
 
+# Success requires a readable, structurally valid inventory that omits the
+# exact creation-returned pane ID. Readiness failure is not absence evidence.
+fm_backend_zellij_endpoint_confirmed_gone() {  # <target>
+  local inventory
+  fm_backend_zellij_parse_target "$1" || return 1
+  case "$FM_BACKEND_ZELLIJ_PANE" in ''|*[!0-9]*) return 1 ;; esac
+  inventory=$(fm_backend_zellij_cli "$FM_BACKEND_ZELLIJ_SESSION" action list-panes --json 2>/dev/null) || return 1
+  printf '%s' "$inventory" | jq -e -s --argjson pane "$FM_BACKEND_ZELLIJ_PANE" '
+    length == 1 and (.[0] |
+    type == "array" and
+    all(.[]; type == "object" and (.id | type == "number") and
+      (.id >= 0 and .id == (.id | floor)) and (.is_plugin | type == "boolean")) and
+    all(.[]; .id != $pane or .is_plugin == true)
+    )
+  ' >/dev/null 2>&1
+}
+
 # fm_backend_zellij_tab_matches_label: does <tab_id> in <session> carry the
 # tab name firstmate expects for the caller-facing task label <label>?
 # Checks the home-scoped, tagged title first (fm_backend_zellij_scoped_title

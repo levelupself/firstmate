@@ -85,6 +85,14 @@
 # the retired home. Removing a leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
+# Remote retirement records remote_retirement_route= in the task metadata
+# after confirmed remote success and local presentation/reply cleanup. It is
+# the byte-hex encoding of NUL-separated task ID, host, root, and home, and
+# authorizes only remaining local finalization when a readable registry
+# positively omits that ID. A changed or ambiguous route refuses. Auxiliary
+# records are removed before metadata, so a partial removal retains retry
+# identity. Repeat the same command to finish; no remote call is repeated
+# once registry publication is confirmed.
 # Usage: fm-teardown.sh <task-id> [--force] [--footprint-override --reason <text>]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks, and discards secondmate child work for kind=secondmate. Only use it
@@ -538,8 +546,17 @@ remote_outbox_cleanup() {
   )
 }
 
+remote_secondmate_finalize_records() {
+  # Keep the identity and its completion receipt until every other removal
+  # succeeds. A multi-operand rm may remove files and still return failure.
+  status_retire_presentation_task "$STATE" "$ID" || return 1
+  rm -f -- "$STATE/$ID.status" "$STATE/$ID.turn-ended" \
+    "$STATE/$ID.turn-progress" "$STATE/.$ID.open-decisions-cursor" || return 1
+  rm -f -- "$META"
+}
+
 remote_secondmate_teardown() {
-  local remote_host remote_root remote_home kind route_host route_root route_home out rc tmp rec phase task_id
+  local remote_host remote_root remote_home kind route_host route_root route_home out rc tmp rec phase task_id receipt route_count finalizing=0
   remote_host=$(fm_meta_get "$META" remote_host)
   [ -n "$remote_host" ] || return 3
   kind=$(fm_meta_get "$META" kind)
@@ -547,13 +564,26 @@ remote_secondmate_teardown() {
   remote_root=$(fm_meta_get "$META" remote_root)
   remote_home=$(fm_meta_get "$META" home)
   [ -n "$remote_root" ] && [ -n "$remote_home" ] || { echo "REFUSED: remote secondmate metadata is incomplete" >&2; return 1; }
-  secondmate_registry_line_for_id "$SECONDMATE_REG" "$ID" || { echo "REFUSED: remote secondmate route is missing or ambiguous" >&2; return 1; }
-  [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ] || { echo "REFUSED: secondmate registry route is not remote" >&2; return 1; }
-  route_host=$SECONDMATE_REGISTRY_HOST
-  route_root=$SECONDMATE_REGISTRY_ROOT
-  route_home=$SECONDMATE_REGISTRY_HOME
-  [ "$route_host" = "$remote_host" ] && [ "$route_root" = "$remote_root" ] && [ "$route_home" = "$remote_home" ] \
-    || { echo "REFUSED: remote secondmate metadata does not match its registry route" >&2; return 1; }
+  receipt=$(printf '%s\0' "$ID" "$remote_host" "$remote_root" "$remote_home" | od -An -v -tx1 | tr -d ' \n') || return 1
+  if ! secondmate_registry_line_for_id "$SECONDMATE_REG" "$ID"; then
+    # Missing, malformed, duplicate, and unreadable are distinct. Only proven
+    # absence plus this exact task/route's completion receipt permits retry.
+    [ -f "$SECONDMATE_REG" ] && [ ! -L "$SECONDMATE_REG" ] \
+      || { echo "REFUSED: remote secondmate registry is unavailable" >&2; return 1; }
+    route_count=$(awk -v id="$ID" '$0 == "- " id || index($0, "- " id " ") == 1 { n++ } END { print n+0 }' "$SECONDMATE_REG") || return 1
+    if [ "$route_count" != 0 ] || [ "$(fm_meta_get "$META" remote_retirement_route)" != "$receipt" ]; then
+      echo "REFUSED: remote secondmate route is missing or ambiguous without matching finalization evidence" >&2
+      return 1
+    fi
+    finalizing=1
+  else
+    [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ] || { echo "REFUSED: secondmate registry route is not remote" >&2; return 1; }
+    route_host=$SECONDMATE_REGISTRY_HOST
+    route_root=$SECONDMATE_REGISTRY_ROOT
+    route_home=$SECONDMATE_REGISTRY_HOME
+    [ "$route_host" = "$remote_host" ] && [ "$route_root" = "$remote_root" ] && [ "$route_home" = "$remote_home" ] \
+      || { echo "REFUSED: remote secondmate metadata does not match its registry route" >&2; return 1; }
+  fi
   [ -z "$FORCE" ] || [ "$FORCE" = --force ] || { echo "error: invalid teardown option: $FORCE" >&2; return 2; }
   remote_recovery_paths_validate initial || return 1
   if [ "$FORCE" != --force ] && [ "$REMOTE_OUTBOX_PRESENT" -eq 1 ]; then
@@ -571,6 +601,13 @@ remote_secondmate_teardown() {
         return 1
       }
     done
+  fi
+  if [ "$finalizing" -eq 1 ]; then
+    if [ "$FORCE" = --force ]; then remote_outbox_cleanup || return 1; fi
+    remote_pending_replies_cleanup || return 1
+    remote_secondmate_finalize_records || return 1
+    printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
+    return 0
   fi
   "$SCRIPT_DIR/fm-procevent-remote-reply.sh" retire-quiesce-locked "$ID" "$FORCE" >/dev/null 2>&1 || {
     echo "REFUSED: remote secondmate $ID still has an unhandled captured reply" >&2
@@ -604,6 +641,11 @@ remote_secondmate_teardown() {
   fi
   remote_pending_replies_cleanup \
     || { echo "error: remote pending-reply cleanup failed; preserving the local route for retry" >&2; return 1; }
+  status_retire_presentation_task "$STATE" "$ID" || {
+    echo "error: remote presentation cleanup failed; preserving the local route for retry" >&2
+    return 1
+  }
+  teardown_meta_replace_locked remote_retirement_route "$receipt" || return 1
   tmp=$(mktemp "$SECONDMATE_REG.tmp.XXXXXX") || {
     echo "error: remote registry staging failed; preserving the local route for retry" >&2
     return 1
@@ -616,9 +658,7 @@ remote_secondmate_teardown() {
     echo "error: remote registry publication failed; preserving the local route for retry" >&2
     return 1
   fi
-  status_retire_presentation_task "$STATE" "$ID" || return 1
-  rm -f -- "$STATE/$ID.status" "$STATE/$ID.meta" "$STATE/$ID.turn-ended" \
-    "$STATE/$ID.turn-progress" "$STATE/.$ID.open-decisions-cursor" || return 1
+  remote_secondmate_finalize_records || return 1
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return 0
 }
