@@ -121,14 +121,14 @@ Require the matching `resolved` event, forbid `--yes`, and require the worker to
 Resume fleet supervision immediately after the decision lands.
 
 Judge validation by the current-code-matched run step through `bin/fm-crew-state.sh`, not by shell liveness or the last status event.
-Running, fixing, or CI states remain working; parked approval or fix-review states require the worker to follow the active gate help; passed or checks-passed is done; failed or cancelled is failed.
+The [state helper's header](../../../bin/fm-crew-state.sh) owns run-state classification, including declared external CI waits; parked approval or fix-review states require the worker to follow the active gate help.
 A worker hand-editing, committing, aborting, or restarting during an active validation run duplicates pipeline ownership outside the supersession sequence above; steer it back to the gate response flow.
 The worker reports the PR at the generated brief's CI-ready return point, after satisfying any stricter local-suite gate, rather than waiting for merge monitoring to finish.
 
 ## PR ready, landing, and teardown
 
 For PR-based ship tasks, the ready signal depends on mode: `no-mistakes` uses the repository-condition-specific terminal report selected by `bin/fm-brief.sh`, while `direct-PR` reports `done: PR <url>` after opening the PR.
-Run `bin/fm-pr-check.sh <id> <PR url>`; its default-base verification must succeed before accepting PR completion, and it records `pr=` and the forge's `pr_head=` when available in the task's metadata and arms the watcher's merge poll.
+Run `bin/fm-pr-check.sh <id> <PR url>` before accepting PR completion; its [header](../../../bin/fm-pr-check.sh) owns default-base verification, recorded forge identity, and merge-poll registration.
 A `wrong-base` poll signal means the forge merged to another branch: keep the task unresolved and route the delivery correction instead of recording landing or cleaning up its work.
 When a `LINEAR_API_KEY` is configured it also appends the matching Linear issue reference to the PR body, best-effort and never able to fail the check; `docs/linear.md` owns that contract.
 Tell the captain the PR's full URL, always the complete `https://...` link rather than a bare `#number`, a concise outcome summary, and the no-mistakes risk level when applicable.
