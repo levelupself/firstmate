@@ -300,6 +300,80 @@ test_transcript_fold_ignores_lifecycle_tokens_in_message_text() {
   pass "cursor transcript fold: malformed closes cannot settle through either parser"
 }
 
+test_transcript_fold_preserves_lifecycle_field_types() {
+  local jq_bin awk_bin with_jq_bin no_jq_bin log event record context expected parser out count=0
+  jq_bin=$(command -v jq) || fail "jq is required for lifecycle field type parity"
+  awk_bin=$(command -v awk) || fail "awk is required for lifecycle field type parity"
+  with_jq_bin="$TMP_ROOT/type-parity-jq"
+  no_jq_bin="$TMP_ROOT/type-parity-awk"
+  mkdir -p "$with_jq_bin" "$no_jq_bin"
+  ln -s "$jq_bin" "$with_jq_bin/jq"
+  ln -s "$awk_bin" "$with_jq_bin/awk"
+  ln -s "$awk_bin" "$no_jq_bin/awk"
+  log="$TMP_ROOT/type-parity.jsonl"
+
+  # Assert independent expected outcomes through the public fold, both with jq
+  # and with only awk on PATH. Test each record alone, after an open, and after
+  # a close so false opens, false closes, and malformed records are observable.
+  while IFS='|' read -r event record; do
+    count=$((count + 1))
+    for context in empty open closed; do
+      case "$context" in
+        empty) : > "$log"; expected=none ;;
+        open) printf '%s\n' '{"role":"user"}' > "$log"; expected=busy ;;
+        closed) printf '%s\n' '{"role":"user"}' '{"type":"turn_ended"}' > "$log"; expected=settled ;;
+      esac
+      printf '%s\n' "$record" >> "$log"
+      case "$event" in
+        open) expected=busy ;;
+        close) expected=settled ;;
+        malformed) [ "$context" = open ] || expected=none ;;
+      esac
+      for parser in "$with_jq_bin" "$no_jq_bin"; do
+        out=$(PATH="$parser" fm_busy_cursor_turn_state "$log")
+        [ "$out" = "$expected" ] \
+          || fail "field types ($parser, $context): $record must yield $expected, got '$out'"
+      done
+    done
+  done <<'RECORDS'
+other|{"type":["turn_ended"]}
+other|{"role":["user"]}
+other|{"type":[["turn_ended"]],"role":[["user"]]}
+other|{"role":[0,{"role":"user"},"user"],"type":[null,"turn_ended"]}
+other|{"type":[],"role":[]}
+other|{"type":{"type":"turn_ended"},"role":{"role":"user"}}
+other|{"type":[{"type":"turn_ended"}],"role":[{"role":"user"}]}
+other|{"type":7,"role":-1.25e2}
+other|{"type":null,"role":null}
+other|{"type":true,"role":false}
+other|{"role":true,"type":false}
+other|{"type":"other","role":"assistant"}
+other|{"nested":{"type":"turn_ended","role":"user"}}
+other|["turn_ended",{"role":"user"}]
+other|"turn_ended"
+other|{"type":["turn_\u0065nded"],"role":["us\u0065r"]}
+other|{"type":["turn_ended"],"message":"escaped \"role\":\"user\""}
+other|{"message":"escaped \"type\":\"turn_ended\"","role":["user"]}
+open|{"role":"user"}
+close|{"type":"turn_ended"}
+open|{"role":"us\u0065r"}
+close|{"type":"turn_\u0065nded"}
+open|{"ro\u006ce":"user","type":[]}
+close|{"ty\u0070e":"turn_ended","role":[]}
+open|{"role":"user","type":["turn_ended"]}
+open|{"type":["turn_ended"],"role":"user"}
+close|{"role":["user"],"type":"turn_ended"}
+close|{"type":"turn_ended","role":["user"]}
+close|{"role":"user","type":"turn_ended"}
+close|{"type":"turn_ended","role":"user"}
+malformed|{"type":["turn_ended",]}
+malformed|{"role":["user"}
+malformed|{"type":"turn_ended",broken}
+malformed|{"role":"user"} trailing
+RECORDS
+  pass "cursor transcript fold: $count field type cases agree across jq and awk in three turn states"
+}
+
 test_transcript_fold_handles_partially_appended_records() {
   local state out
   state=$(make_cursor_binding closed-partial conv-partial-a '{"role":"user"}
@@ -398,6 +472,7 @@ test_cursor_marker_outranks_inherited_claudecode
 test_harness_ancestry_rejects_cursor_named_node_script
 test_transcript_fold_brackets_a_turn
 test_transcript_fold_ignores_lifecycle_tokens_in_message_text
+test_transcript_fold_preserves_lifecycle_field_types
 test_transcript_fold_handles_partially_appended_records
 test_transcript_fold_is_unknown_never_idle_when_unresolvable
 test_transcript_binding_matches_workspace_exactly
