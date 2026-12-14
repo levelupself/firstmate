@@ -2750,17 +2750,20 @@ test_unavailable_capture_has_bounded_uncertainty() {
 }
 
 test_capture_failure_preserves_pause_and_secondmate_ownership() {
-  local dir state window id current
+  local dir state window id current key
   for id in secondmate-capture paused-capture afk-capture; do
     capture_failure_case "$id"
     dir=$CF_DIR; state="$dir/state"; window=$CF_WINDOW
+    key=$(fm_supervision_marker_key "$window")
     printf 'missing\n' > "$dir/mode"
     current='state: paused · source: status-log · waiting for upstream'
     case "$id" in
       secondmate-capture)
         printf 'window=%s\nkind=secondmate\nharness=claude\n' "$window" > "$state/$id.meta"
         claude_busy_status "$state" "$id" 'paused: waiting for routed work' 4000 ;;
-      paused-capture) claude_busy_status "$state" "$id" 'paused: waiting for upstream' 600 ;;
+      paused-capture)
+        claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
+        date +%s > "$state/.paused-resurfaced-$key" ;;
       afk-capture) : > "$state/.afk"; current='state: working · source: run-step · investigating' ;;
     esac
     capture_failure_watch "$dir" "$window" "$current"
@@ -2770,7 +2773,9 @@ test_capture_failure_preserves_pause_and_secondmate_ownership() {
         reap "$CF_PID" ;;
       paused-capture)
         wait_live "$CF_PID" 30 || fail "an ordinary declared wait lost its long review cadence on failed capture"
-        claude_busy_status "$state" "$id" 'paused: waiting for upstream' 4000
+        # Advance the review deadline without rewriting a live status file:
+        # status/seen priming is not atomic with the watcher's signal scan.
+        rm -f "$state/.paused-resurfaced-$key"
         wait_for_exit "$CF_PID" 150 || fail "a declared wait with failed capture never received its due review"
         grep -F "stale: $window (paused " "$dir/watch.out" >/dev/null || fail "failed capture bypassed declared-wait review: $(cat "$dir/watch.out")" ;;
       afk-capture)
