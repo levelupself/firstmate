@@ -40,7 +40,8 @@ A genuine auto-arm failure describes the automatic mechanism as broken and never
 Terminal arm-output classification (`started`, `attached`, or `FAILED`) remains defense in depth for the manual recovery path.
 Codex retains its bounded foreground checkpoint protocol.
 Grok retains its tracked background-task notification protocol.
-No adapter starts a replacement with shell `&`.
+Model-issued fire-and-forget supervision with shell `&` remains forbidden.
+Adapter-owned asynchronous children must have recorded PIDs, remain owned while the adapter waits, and be retired on cancellation or supersession; [`bin/fm-turnend-guard-cursor.sh`](../bin/fm-turnend-guard-cursor.sh) and [`bin/fm-watch-arm.sh`](../bin/fm-watch-arm.sh) own those mechanics.
 
 The turn-end guard remains the final backstop rather than the normal continuity mechanism and cooperates with the auto-arm in its `--claude` mode.
 
