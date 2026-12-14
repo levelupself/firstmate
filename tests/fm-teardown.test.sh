@@ -1647,6 +1647,103 @@ test_generated_claude_settings_allow() {
   pass "the exact generated Claude settings exclusion still allows cleanup"
 }
 
+# Exercise artifact retirement through the real direct/recursive cleanup paths;
+# pool and Orca fixtures leave the copy in place so removal remains observable.
+test_generated_busy_plugin_cleanup() {
+  local route=$1 case_dir wt meta exclude rc=0 force='' home script
+  case_dir=$(make_case "busy-plugin-$route")
+  # Keep effort ingestion outside this artifact-only fixture: its deferred
+  # writer could recreate the sandbox while the test's EXIT cleanup removes it.
+  mkdir -p "$case_dir/code/bin"
+  for script in "$ROOT"/bin/*; do
+    ln -s "$script" "$case_dir/code/bin/$(basename "$script")"
+  done
+  rm "$case_dir/code/bin/fm-effort-store.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$case_dir/code/bin/fm-effort-store.sh"
+  chmod +x "$case_dir/code/bin/fm-effort-store.sh"
+  case "$route" in
+    recursive|recursive-orca)
+      write_meta "$case_dir" local-only secondmate
+      configure_secondmate_with_tmux_children "$case_dir"
+      home="$case_dir/secondmate-home"
+      # One child suffices to exercise each recursive removal path.
+      rm -f "$home/state/child-b.meta" "$home/state/child-b.status"
+      wt="$case_dir/child-a-wt"
+      meta="$home/state/child-a.meta"
+      force=--force
+      ;;
+    direct|orca|tracked)
+      write_meta "$case_dir" local-only ship
+      wt="$case_dir/wt"
+      meta="$case_dir/state/task-x1.meta"
+      ;;
+    *) fail "unknown busy plugin route: $route" ;;
+  esac
+  mkdir -p "$wt/.opencode/plugins"
+  printf 'project plugin\n' > "$wt/.opencode/plugins/fm-busy-state-custom.js"
+  if [ "$route" = tracked ]; then
+    printf 'project-owned busy plugin\n' > "$wt/.opencode/plugins/fm-busy-state.js"
+  fi
+  git -C "$wt" add .opencode
+  git -C "$wt" commit -qm 'project-owned plugins'
+  git -C "$wt" push -q origin HEAD
+  if [ "$route" != tracked ]; then
+    printf 'generated busy plugin\n' > "$wt/.opencode/plugins/fm-busy-state.js"
+    exclude=$(git -C "$wt" rev-parse --git-path info/exclude)
+    printf '.opencode/plugins/fm-busy-state.js\n' >> "$exclude"
+  fi
+  case "$route" in
+    orca|recursive-orca)
+      sed 's/^window=firstmate:/window=/' "$meta" > "$meta.tmp"
+      mv "$meta.tmp" "$meta"
+      printf 'backend=orca\nterminal=term-busy\norca_worktree_id=busy-copy\n' >> "$meta"
+      cat > "$case_dir/fakebin/orca" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$case_dir/orca.log"
+case "\${1:-} \${2:-}" in
+  'worktree show') printf '%s\n' '{"ok":true,"result":{"worktree":{"path":"$wt"}}}' ;;
+  'worktree rm'|'terminal close') printf '%s\n' '{"ok":true,"result":{}}' ;;
+  *) exit 1 ;;
+esac
+SH
+      chmod +x "$case_dir/fakebin/orca"
+      ;;
+  esac
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$case_dir/treehouse.log"
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/treehouse"
+  # shellcheck disable=SC2086 # the optional force argument must disappear when empty
+  FM_HOME="$case_dir/code" FM_ROOT_OVERRIDE="$case_dir/code" \
+    FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
+    "$TEARDOWN" task-x1 $force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -eq 0 ] || fail "busy-plugin-$route: cleanup failed: $(cat "$case_dir/stderr")"
+  if [ "$route" = tracked ]; then
+    assert_grep 'project-owned busy plugin' "$wt/.opencode/plugins/fm-busy-state.js" \
+      "busy-plugin-$route: project-owned exact-name plugin was changed"
+  else
+    assert_absent "$wt/.opencode/plugins/fm-busy-state.js" \
+      "busy-plugin-$route: generated busy plugin survived cleanup"
+  fi
+  assert_grep 'project plugin' "$wt/.opencode/plugins/fm-busy-state-custom.js" \
+    "busy-plugin-$route: unrelated project plugin was changed"
+  case "$route" in
+    orca|recursive-orca)
+      assert_grep 'worktree rm --worktree id:busy-copy --force --json' "$case_dir/orca.log" \
+        "busy-plugin-$route: cleanup did not remove the owned Orca copy"
+      ;;
+    *)
+      assert_grep "return --force $wt" "$case_dir/treehouse.log" \
+        "busy-plugin-$route: cleanup did not return the owned copy"
+      ;;
+  esac
+  assert_absent "$case_dir/state/task-x1.meta" "busy-plugin-$route: task record survived cleanup"
+  pass "busy-plugin-$route retires generated artifacts and preserves project plugins"
+}
+
 # Only the recorded child is advertised to teardown's process scan. It really
 # handles TERM and finishes its write before exiting; no timing-only injection.
 test_shutdown_writer_refuses() (
@@ -4969,6 +5066,11 @@ test_lease_record_with_a_malformed_recorded_lease_refuses_and_returns_nothing() 
 
 
 # Focused red-first entry point; the ordinary suite below runs these too.
+if [ "${1:-}" = --busy-plugin ]; then
+  test_generated_busy_plugin_cleanup "${2:-direct}"
+  exit $?
+fi
+
 if [ "${1:-}" = --merged-receipt ]; then
   case "${2:-}" in
     retire) test_pruned_armed_merged_receipt_retires_task ;;
@@ -5012,6 +5114,9 @@ test_shutdown_writer_refuses edit || exit 1
 test_shutdown_writer_refuses commit || exit 1
 test_untracked_claude_command_refuses
 test_generated_claude_settings_allow
+for busy_plugin_route in direct orca recursive recursive-orca tracked; do
+  test_generated_busy_plugin_cleanup "$busy_plugin_route"
+done
 test_return_retry_rechecks_work
 test_independent_repository_branch_cleanup
 test_tracked_hook_paths_allow

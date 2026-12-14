@@ -2886,6 +2886,7 @@ cleanup_firstmate_home_children() {
       if [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
         rm -f "$child_wt/.claude/settings.local.json" "$child_wt/.opencode/plugins/fm-turn-end.js" \
+          "$child_wt/.opencode/plugins/fm-busy-state.js" \
           "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend"
       fi
       fm_backend_remove_worktree "$child_backend" "$child_orca_worktree_id" || return 1
@@ -3176,7 +3177,7 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   # Ordinary ships keep tracked project hooks clean for the repeated proof;
   # scouts and explicit discards retain their existing artifact removal.
   for hook_path in .claude/settings.local.json .opencode/plugins/fm-turn-end.js \
-    .fm-grok-turnend .fm-kimi-turnend; do
+    .opencode/plugins/fm-busy-state.js .fm-grok-turnend .fm-kimi-turnend; do
     if [ "$FORCE" != --force ] && [ "$KIND" != scout ]; then
       tracked_hook=$(git -C "$WT" ls-files -- "$hook_path" 2>/dev/null) || {
         echo "REFUSED: cannot inspect generated hook ownership in $WT; preserving the copy and task state." >&2
