@@ -94,7 +94,7 @@ function isChildPidExpansion(value) {
 // Static analysis: find every signal send and every variable binding.
 
 function newAnalysis() {
-  return { sends: [], unclassifiable: false, unprovable: false };
+  return { sends: [], unclassifiable: false, unprovable: false, aliasDefinitions: false };
 }
 
 function recordAssignment(scope, word) {
@@ -374,6 +374,11 @@ function analyzeNode(rawTokens, analysis, depth, scope, source = "argv") {
   }
   if (!name) return;
 
+  // Alias expansion can hide writes or replace the signal command itself.
+  // Until it is modeled, exclude alias-defining signal programs as a whole,
+  // including definitions before PID capture and in nested/conditional code.
+  if (name === "alias" && args.some((word) => word.value.includes("=") || !word.literal || word.subs.length || word.unquotedExpansion)) analysis.aliasDefinitions = true;
+
   if (["let", "unset", "read", "mapfile", "readarray", "getopts", "declare", "local", "export", "typeset", "readonly", "source", "."].includes(name)) scope.candidates.clear();
   // A nameref can redirect a later apparently unrelated assignment or builtin
   // write. Keep variable proofs unavailable in that ambiguous shell scope.
@@ -614,6 +619,7 @@ function deny(code, detail = "") {
 function decision(command, scope = "") {
   const analysis = newAnalysis();
   analyzeProgram(command, analysis);
+  if (analysis.aliasDefinitions && mentionsSignalTool(command)) return deny("signal-unprovable-target", "alias definitions can rewrite signal commands or their target bindings; submit the signal separately without alias definitions");
   if (analysis.unprovable) return deny("signal-unprovable-target");
   if (analysis.unclassifiable) return deny("signal-unclassifiable");
   if (analysis.sends.length === 0) return { decision: "allow" };
