@@ -71,7 +71,113 @@ try {
 }
 NODE
 
-# Ingestion scale: one store walk per ingest whatever the task count, and an
+# Count accesses to parsed call fields through the public capture entry point.
+# This catches whole-history candidate scans without a wall-clock threshold or
+# assertions about implementation source. Expected windows use fixture facts.
+node --input-type=module <<'NODE'
+import fs from 'node:fs'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+const home=fs.mkdtempSync(path.resolve('.skill-window-test-'))
+try {
+  process.env.CODEX_HOME=home+'/codex'
+  process.env.CLAUDE_CONFIG_DIR=home+'/claude'
+  process.env.FM_HOME=home
+  const {captureSkills,skillSnapshots}=await import('./bin/fm-effort-skills.mjs')
+  const options={homeDir:home,rootDir:home,dataDir:home+'/data',stateDir:home+'/state'}
+  const store=home+'/claude/projects'
+  const file=store+'/window.jsonl'
+  const skill=home+'/.agents/skills/window-demo/SKILL.md'
+  fs.mkdirSync(path.dirname(skill),{recursive:true})
+  fs.mkdirSync(store,{recursive:true})
+  const content=description=>`---\nname: window-demo\ndescription: ${description}\n---\nBody.\n`
+  fs.writeFileSync(skill,content('widget-build'))
+  fs.mkdirSync(options.dataDir,{recursive:true})
+  fs.writeFileSync(options.dataDir+'/skill-capture.json',JSON.stringify({enabled_at:'2026-01-01T00:00:00Z'}))
+  const at='2026-02-01T00:00:00Z'
+  const assistant=(requestId,blocks)=>({type:'assistant',requestId,timestamp:at,message:{content:blocks}})
+  const bash=cmd=>({type:'tool_use',name:'Bash',id:cmd,input:{command:cmd}})
+  const load=id=>({type:'tool_use',name:'Skill',id,input:{skill:'window-demo'}})
+  const result=(id,description)=>({type:'tool_result',tool_use_id:id,content:content(description)})
+  const write=rows=>fs.writeFileSync(file,rows.map(r=>JSON.stringify(r)).join('\n')+'\n')
+  const events=()=>skillSnapshots(options).find(s=>s.identity?.kind==='primary-session').events
+    .sort((a,b)=>Number(a.log_offset.split(':')[0])-Number(b.log_offset.split(':')[0])||a.log_offset.localeCompare(b.log_offset))
+  const counted=()=>{
+    let turnReads=0,inputReads=0,calls=0
+    const push=Array.prototype.push
+    Array.prototype.push=function(...values) {
+      for(const value of values) if(value && typeof value==='object' &&
+          Object.hasOwn(value,'offset') && Object.hasOwn(value,'name') && Object.hasOwn(value,'input')) {
+        calls++
+        const {turn,input}=value
+        Object.defineProperty(value,'turn',{enumerable:true,get(){turnReads++;return turn}})
+        Object.defineProperty(value,'input',{enumerable:true,get(){inputReads++;return input}})
+      }
+      return Reflect.apply(push,this,values)
+    }
+    try { captureSkills(options,[],false) } finally { Array.prototype.push=push }
+    return {turnReads,inputReads,calls}
+  }
+  for(const size of [40,80]) for(const description of ['', 'widget-build']) {
+    fs.rmSync(options.stateDir,{recursive:true,force:true})
+    fs.rmSync(options.dataDir,{recursive:true,force:true})
+    fs.mkdirSync(options.dataDir,{recursive:true})
+    fs.writeFileSync(options.dataDir+'/skill-capture.json',JSON.stringify({enabled_at:'2026-01-01T00:00:00Z'}))
+    const rows=[{type:'user',sessionId:'window',cwd:home,timestamp:at,message:{content:[]}}]
+    const expected=[]
+    for(let i=0;i<size;i++) {
+      // Matching calls before the load or in its own record are ineligible.
+      rows.push(assistant(`turn-${i}`,[bash('widget-build before'),load(`load-${i}`),bash('widget-build same-record')]))
+      rows.push({type:'user',message:{content:[result(`load-${i}`,description)]}})
+      rows.push(assistant(`turn-${i}`,[bash(i%2===0?'widget-build later-record':'echo unrelated')]))
+      expected.push({turn:i+1,followed_by_use:description?(i<size-1||i%2===0?true:null):null})
+    }
+    write(rows)
+    const counts=counted()
+    const observed=events()
+    assert.equal(observed.length,size,'every load must survive the optimized fold')
+    assert.deepEqual(observed.map(e=>({turn:e.turn,followed_by_use:e.followed_by_use})),expected)
+    assert.ok(observed.every(e=>e.scope==='local' && e.source==='explicit' && e.skill_sha))
+    assert.equal(counts.calls,size*4,'the operation counter must observe every parsed call')
+    assert.ok(counts.turnReads<=counts.calls*8,
+      `whole-history candidate scan: ${counts.turnReads} turn reads for ${counts.calls} calls and ${size} loads`)
+    if(!description) assert.equal(counts.inputReads,0,'no use candidates should be inspected without description terms')
+    assert.deepEqual(counted(),{turnReads:0,inputReads:0,calls:0},'unchanged input must skip the fold')
+    const before=JSON.stringify(events())
+    captureSkills(options,[],true)
+    assert.equal(JSON.stringify(events()),before,'rescan and incremental output must agree')
+  }
+
+  // The final unmatched load stays unknown until a +3 call supplies use or a
+  // +4 turn closes its window. Reads/searches/Skill calls never supply use.
+  for(const delta of [3,4]) {
+    fs.rmSync(options.stateDir,{recursive:true,force:true})
+    fs.rmSync(options.dataDir,{recursive:true,force:true})
+    fs.mkdirSync(options.dataDir,{recursive:true})
+    fs.writeFileSync(options.dataDir+'/skill-capture.json',JSON.stringify({enabled_at:'2026-01-01T00:00:00Z'}))
+    const rows=[{type:'user',sessionId:'window',cwd:home,timestamp:at,message:{content:[]}},
+      assistant('first',[load('open')]),{type:'user',message:{content:[result('open','widget-build')]}}]
+    write(rows)
+    captureSkills(options,[],false)
+    assert.equal(events()[0].followed_by_use,null)
+    rows.push(assistant('first',[
+      {type:'tool_use',name:'Read',id:'read',input:{file_path:'widget-build'}},
+      {type:'tool_use',name:'Grep',id:'search',input:{pattern:'widget-build'}},
+      {type:'tool_use',name:'Skill',id:'other',input:{skill:'widget-build'}}]))
+    for(let i=1;i<=delta;i++) rows.push(assistant(`next-${i}`,[bash(i===delta?'widget-build':'echo unrelated')]))
+    write(rows)
+    captureSkills(options,[],false)
+    const completed=events().find(e=>e.skill==='window-demo')
+    assert.equal(completed.followed_by_use,delta===3,'appended calls must recompute prior unfinished windows')
+    assert.equal(completed.scope,'local')
+  }
+  console.log('PASS: bounded per-transcript candidate visits, equivalent windows, empty terms, and appended completion')
+} finally {
+  fs.rmSync(home,{recursive:true,force:true})
+}
+NODE
+
+# Ingestion scale: one shared task scan plus primary discovery, whatever the task count; an
 # unchanged transcript is never parsed again by a later incremental ingest.
 node --input-type=module <<'NODE'
 import fs from 'node:fs'
@@ -122,7 +228,7 @@ try {
   }
   const events=()=>Object.fromEntries(skillSnapshots(options).map(s=>[s.task,s.events.length]))
   let seen=counted(()=>captureSkills(options,tasks,false))
-  assert.ok(seen.walks<=2,`ingest walked the session store ${seen.walks} times for ${tasks.length} tasks; the walk must not scale with the task count`)
+  assert.equal(seen.walks,2,`ingest must share one task scan plus one primary discovery walk across ${tasks.length} tasks`)
   assert.equal(seen.reads.length,tasks.length)
   assert.deepEqual(events(),Object.fromEntries(tasks.map(t=>[t.taskId,1])))
   seen=counted(()=>captureSkills(options,tasks,false))
@@ -135,7 +241,7 @@ try {
   assert.equal(events()['scale-task-2'],2)
   seen=counted(()=>captureSkills(options,tasks,true))
   assert.equal(seen.reads.length,tasks.length,'--rescan re-derives every retained transcript')
-  console.log('PASS: one store walk per ingest and unchanged transcripts are not parsed again')
+  console.log('PASS: shared task scan plus primary discovery; unchanged transcripts are not parsed again')
 } finally {
   fs.rmSync(home,{recursive:true,force:true})
 }
