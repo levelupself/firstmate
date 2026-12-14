@@ -28,6 +28,7 @@ REAL_CHMOD=$(command -v chmod)
 REAL_BASENAME=$(command -v basename)
 REAL_NODE=$(command -v node)
 REAL_CMP=$(command -v cmp)
+REAL_CAT=$(command -v cat)
 
 ack_watcher_cycle() {  # <state>
   local state=$1 err sequence generation
@@ -1500,7 +1501,14 @@ test_postrename_poll_validation_revokes_and_retries() {
         fail "post-rename $artifact $action fault was reported as success"
       fi
       fm_pr_poll_cleanup
-      assert_no_final_poll "$state"
+      ! fm_pr_poll_artifacts_valid "$state" task-a "$POLL" \
+        || fail "failed publication left a valid poll"
+      # Rollback owns only its prepared inodes. Prior-generation remnants are
+      # inert, and an injected symlink belongs to neither publication.
+      if [ "$action" = type ]; then
+        [ -L "$destination" ] || fail "rollback removed an unowned replacement"
+        rm -f -- "$destination"
+      fi
       [ "$(cat "$link_target")" = 'external sentinel' ] || fail "poll type fault changed an external target"
       [ "$(file_mode "$link_target")" = 644 ] || fail "poll type fault changed an external target mode"
 
@@ -1510,7 +1518,7 @@ test_postrename_poll_validation_revokes_and_retries() {
       fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "poll retry did not publish a valid pair"
     done
   done
-  pass "post-rename poll validation faults revoke both names and allow a clean retry"
+  pass "post-rename poll validation faults revoke owned files and allow a clean retry"
 }
 
 install_mv_fault() {
@@ -3911,6 +3919,180 @@ test_unchanged_check_set_short_circuits_per_record_validation() {
   unset FM_TEST_CMP_LOG FM_TEST_REAL_CMP
   pass "an unchanged check set skips per-record validation; only a moved or tampered record is revalidated"
 }
+
+# A blocking mv shim exposes the metadata-to-poll boundary without depending on
+# scheduler timing. Every spawned child is released and waited before assertions.
+install_writer_barrier() {
+  local dir=$1
+  cat > "$dir/fakebin/mv" <<SH
+#!/usr/bin/env bash
+last=\${!#}
+if [ "\${FM_TEST_WRITER:-}" = A ] && [ "\$last" = '$dir/home/state/task-a.pr-poll' ]; then
+  : > '$dir/a-waiting'
+  for ((i=0; i<1000; i++)); do
+    [ ! -e '$dir/release-a' ] || break
+    sleep 0.01
+  done
+  [ -e '$dir/release-a' ] || exit 1
+  [ "\${FM_TEST_WRITER_FAIL:-0}" = 0 ] || exit 1
+fi
+if [ "\${FM_TEST_WRITER:-}" = B ] && [ "\$last" = '$dir/home/state/task-a.meta' ]; then
+  : > '$dir/b-publishing'
+  : > '$dir/b-at-lock'
+fi
+exec '$REAL_MV' "\$@"
+SH
+  cat > "$dir/fakebin/cp" <<SH
+#!/usr/bin/env bash
+'$REAL_CP' "\$@" || exit 1
+[ "\${FM_TEST_WRITER:-}" != B ] || : > '$dir/b-prepared'
+SH
+  cat > "$dir/fakebin/cat" <<SH
+#!/usr/bin/env bash
+if [ "\${!#}" = '$dir/home/state/.meta-task-a.lock/pid' ]; then
+  case "\${FM_TEST_WRITER:-}" in
+    B) : > '$dir/b-at-lock' ;;
+    C) : > '$dir/c-at-lock' ;;
+  esac
+fi
+exec '$REAL_CAT' "\$@"
+SH
+  chmod +x "$dir/fakebin/mv" "$dir/fakebin/cp" "$dir/fakebin/cat"
+}
+
+wait_for_writer_barrier() {
+  local path=$1 i=0
+  while [ ! -e "$path" ] && [ "$i" -lt 1000 ]; do
+    sleep 0.01
+    i=$((i + 1))
+  done
+  [ -e "$path" ]
+}
+
+test_registration_writers_serialize_publication() {
+  local dir second fail_a a_pid b_pid a_rc b_rc overtook boundary
+  for second in 1 2; do
+    for fail_a in 0 1; do
+      dir=$(make_case "writers-$second-$fail_a")
+      write_task_meta "$dir"
+      install_writer_barrier "$dir"
+      FM_TEST_WRITER=A FM_TEST_WRITER_FAIL=$fail_a \
+        run_check_entry "$dir" task-a https://github.com/o/r/pull/1 > "$dir/a.out" 2> "$dir/a.err" &
+      a_pid=$!
+      boundary=0
+      wait_for_writer_barrier "$dir/a-waiting" || boundary=1
+      FM_TEST_WRITER=B run_check_entry "$dir" task-a "https://github.com/o/r/pull/$second" \
+        > "$dir/b.out" 2> "$dir/b.err" &
+      b_pid=$!
+      wait_for_writer_barrier "$dir/b-at-lock" || boundary=1
+      overtook=0
+      [ ! -e "$dir/b-publishing" ] || overtook=1
+      : > "$dir/release-a"
+      a_rc=0; wait "$a_pid" || a_rc=$?
+      b_rc=0; wait "$b_pid" || b_rc=$?
+      [ "$boundary" = 0 ] || fail "writer A never reached publication barrier"
+      [ "$b_rc" = 0 ] || fail "writer B failed: $(cat "$dir/b.err")"
+      [ "$overtook" = 0 ] || fail "writer B replaced metadata while writer A was publishing its poll"
+      if [ "$fail_a" = 0 ]; then
+        [ "$a_rc" = 0 ] || fail "writer A failed: $(cat "$dir/a.err")"
+      else
+        [ "$a_rc" != 0 ] || fail "injected writer A failure was ignored"
+      fi
+      fm_pr_poll_artifacts_valid "$dir/home/state" task-a "$POLL" \
+        || fail "writer B reported success without a valid monitor"
+      grep -qxF "pr=https://github.com/o/r/pull/$second" "$dir/home/state/task-a.meta" \
+        || fail "writer B metadata did not win after serialization"
+    done
+  done
+  pass "same-URL and different-URL writers serialize metadata and polling, including failure"
+}
+
+test_delayed_publication_rollback_preserves_replacement() {
+  local dir state second
+  for second in 1 2; do
+    dir=$(make_case "delayed-rollback-$second")
+    state="$dir/home/state"
+    write_poll_meta "$state" task-a https://github.com/o/r/pull/1
+    fm_pr_poll_prepare "$state" task-a github https://github.com/o/r/pull/1 github.com o/r 1 "$POLL" \
+      || fail "could not prepare delayed writer A"
+    # Publish B after A's check rename, then make A observe a failed rename.
+    cat > "$dir/publish-b" <<'SH'
+#!/usr/bin/env bash
+set -eu
+. "$1/bin/fm-pr-lib.sh"
+printf 'window=fm-task-a\npr=https://github.com/o/r/pull/%s\n' "$3" > "$2/task-a.meta"
+chmod 0600 "$2/task-a.meta"
+fm_pr_poll_prepare "$2" task-a github "https://github.com/o/r/pull/$3" github.com o/r "$3" "$1/bin/fm-pr-poll.sh"
+fm_pr_poll_publish_prepared
+SH
+    cat > "$dir/fakebin/mv" <<SH
+#!/usr/bin/env bash
+'$REAL_MV' "\$@" || exit 1
+[ "\${!#}" = '$state/task-a.check.sh' ] || exit 0
+PATH='$BASE_PATH' bash '$dir/publish-b' '$ROOT' '$state' '$second' || exit 2
+exit 1
+SH
+    chmod +x "$dir/fakebin/mv"
+    if PATH="$dir/fakebin:$BASE_PATH" fm_pr_poll_publish_prepared; then
+      fail "delayed writer A failure was ignored"
+    fi
+    fm_pr_poll_cleanup
+    fm_pr_poll_artifacts_valid "$state" task-a "$POLL" \
+      || fail "writer A rollback removed writer B's successful monitor"
+  done
+  pass "delayed rollback preserves a successful replacement generation for either URL"
+}
+
+test_registration_and_cleanup_serialize() {
+  local dir a_pid cleanup_pid a_rc cleanup_rc removed boundary
+  dir=$(make_case registration-cleanup-race)
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    'window=firstmate:fm-task-a' 'endpoint_task_id=task-a' \
+    "worktree=$dir/missing-worktree" "project=$dir/project" 'kind=ship' 'mode=local-only'
+  install_writer_barrier "$dir"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
+  chmod +x "$dir/fakebin/tmux"
+  touch "$dir/home/state/.last-watcher-beat"
+  FM_TEST_WRITER=A run_check_entry "$dir" task-a https://github.com/o/r/pull/1 \
+    > "$dir/a.out" 2> "$dir/a.err" &
+  a_pid=$!
+  boundary=0
+  wait_for_writer_barrier "$dir/a-waiting" || boundary=1
+  (
+    FM_TEST_WRITER=C FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" PATH="$dir/fakebin:$BASE_PATH" \
+      "$TEARDOWN" task-a --force > "$dir/cleanup.out" 2> "$dir/cleanup.err"
+    cleanup_rc=$?
+    : > "$dir/c-at-lock"
+    exit "$cleanup_rc"
+  ) &
+  cleanup_pid=$!
+  wait_for_writer_barrier "$dir/c-at-lock" || boundary=1
+  removed=0
+  [ -e "$dir/home/state/task-a.meta" ] || removed=1
+  : > "$dir/release-a"
+  a_rc=0; wait "$a_pid" || a_rc=$?
+  cleanup_rc=0; wait "$cleanup_pid" || cleanup_rc=$?
+  [ "$boundary" = 0 ] || fail "registration did not reach cleanup race barrier"
+  [ "$removed" = 0 ] || fail "cleanup removed metadata during poll publication"
+  [ "$a_rc" = 0 ] || fail "registration failed during cleanup race: $(cat "$dir/a.err")"
+  [ "$cleanup_rc" = 0 ] || fail "cleanup race failed: $(cat "$dir/cleanup.err")"
+  assert_poll_absent "$dir/home/state" task-a
+  [ ! -e "$dir/home/state/task-a.meta" ] || fail "cleanup left task metadata"
+  pass "cleanup waits for registration and removes the complete publication"
+}
+
+# Named cases keep focused fixes cheap while the default invocation runs all cases.
+if [ "$#" -gt 0 ]; then
+  for selected in "$@"; do
+    case "$selected" in test_*) declare -F "$selected" >/dev/null || fail "unknown test: $selected" ;; *) fail "invalid test: $selected" ;; esac
+    "$selected"
+  done
+  exit 0
+fi
+
+test_registration_writers_serialize_publication
+test_delayed_publication_rollback_preserves_replacement
+test_registration_and_cleanup_serialize
 
 test_parser_matrix
 test_landing_evidence_and_registration
