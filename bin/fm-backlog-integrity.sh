@@ -375,7 +375,7 @@ reconcile_blockers() {
   while IFS= read -r row; do
     id=$(row_id "$row") || continue
     show=$(tasks_axi show "$id" --full 2>/dev/null) || continue
-    blockers=$(show_field "$show" deps | tr -d '\"' | tr ' ' '\n' \
+    blockers=$(show_field "$show" deps | tr -d '\"' | tr ',[:space:]' '\n' \
       | sed -n 's/^blocked-by://p' | paste -sd, -)
     [ -n "$blockers" ] || continue
     while IFS= read -r blocker; do
