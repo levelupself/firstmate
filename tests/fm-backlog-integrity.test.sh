@@ -128,6 +128,28 @@ test_resolved_blocker_edge_is_removed() {
   pass "resolved blocker edges are removed on reconciliation"
 }
 
+test_comma_joined_blockers_are_reconciled_individually() {
+  local home out
+  home=$(make_home comma-joined-blockers)
+  (cd "$home" && tasks-axi add blocker-done "completed blocker" >/dev/null \
+    && tasks-axi add blocker-live "active blocker" >/dev/null \
+    && tasks-axi add dependent "blocked work" >/dev/null \
+    && tasks-axi block dependent --by blocker-done >/dev/null \
+    && tasks-axi block dependent --by blocker-live >/dev/null \
+    && tasks-axi "done" blocker-done >/dev/null)
+  (cd "$home" && tasks-axi show dependent --full \
+    | grep -F 'deps: "blocked-by:blocker-done,blocked-by:blocker-live"' >/dev/null) \
+    || fail "two comma-joined blocker dependencies were not reproduced"
+  out=$(run_integrity "$home" reconcile 2>"$home/err") \
+    || fail "comma-joined blockers failed reconciliation: $(cat "$home/err")"
+  assert_contains "$out" 'unblocked=dependent blocker=blocker-done state=done' \
+    "completed blocker was not reconciled individually"
+  (cd "$home" && tasks-axi show dependent --full \
+    | grep -F 'deps: "blocked-by:blocker-live"' >/dev/null) \
+    || fail "reconciliation did not retain only the active blocker"
+  pass "comma-joined blockers clear completed edges and retain active edges"
+}
+
 test_failed_outcome_is_never_closed_as_done() {
   local home
   home=$(make_home failed-outcome)
@@ -427,6 +449,7 @@ test_reconcile_reports_task_state_whose_record_retention_pruned
 test_finished_row_cannot_be_resurrected
 test_three_orphans_are_repaired_without_blinding
 test_resolved_blocker_edge_is_removed
+test_comma_joined_blockers_are_reconciled_individually
 test_failed_outcome_is_never_closed_as_done
 test_partial_scout_report_does_not_close_orphan
 test_unreadable_blocker_is_not_cleared
