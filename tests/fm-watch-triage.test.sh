@@ -2787,12 +2787,47 @@ test_capture_failure_preserves_pause_and_secondmate_ownership() {
 }
 
 test_busy_progress_park_review() {  # stable|ticking
-  local shape=$1 dir state out window key ticker='' rc
+  local shape=$1 state_reader=${2:-stub} dir state out window key ticker='' rc verdict
+  local FM_CREW_STATE_BIN=${FM_CREW_STATE_BIN:-$ROOT/bin/fm-crew-state.sh}
+  export FM_CREW_STATE_BIN
   window="test:fm-progress-park-$shape"
   claude_busy_case "progress-park-$shape" "progress-park-$shape" "$window" \
     'paused: waiting for an upstream release' 4000 old fresh
   dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
   key=$(fm_supervision_marker_key "$window")
+  if [ "$state_reader" = real ]; then
+    mkdir -p "$dir/wt"
+    git -C "$dir/wt" init -q
+    git -C "$dir/wt" -c user.name=fmtest -c user.email=fmtest@example.invalid \
+      commit -q --allow-empty -m init
+    printf 'worktree=%s\nbackend=tmux\n' "$dir/wt" >> "$state/progress-park-$shape.meta"
+    cat > "$dir/fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+    cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows) printf '%s\n' "${FM_FAKE_TMUX_WINDOW#*:}" ;;
+  capture-pane) cat "$FM_FAKE_TMUX_CAPTURE" ;;
+  display-message)
+    case "$*" in
+      *pane_current_command*) printf 'claude\n' ;;
+      *pane_tty*) exit 1 ;;
+      *) printf '%%1\n' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$dir/fakebin/no-mistakes" "$dir/fakebin/tmux"
+    record_claude_busy "$state" "progress-park-$shape"
+    FM_CREW_STATE_BIN="$ROOT/bin/fm-crew-state.sh"
+    verdict=$(PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+      FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+      "$FM_CREW_STATE_BIN" "progress-park-$shape")
+    assert_contains "$verdict" 'state: working · source: pane' \
+      'a polling turn must exercise the real busy worker-state verdict'
+  fi
   if [ "$shape" = ticking ]; then
     ( i=0; while :; do printf '* Incubating... (%ss)' "$i" > "$dir/pane.txt"; touch "$state/progress-park-$shape.turn-progress"; i=$((i + 1)); sleep 0.3; done ) &
     ticker=$!
@@ -2800,7 +2835,7 @@ test_busy_progress_park_review() {  # stable|ticking
   claude_busy_watch "$dir" "$window" "$out"
   wait_for_exit "$CB_PID" 150; rc=$?
   [ -z "$ticker" ] || reap "$ticker"
-  [ "$rc" -eq 0 ] || fail "fresh tool progress suppressed the old declared wait on a $shape pane"
+  [ "$rc" -eq 0 ] || { reap "$CB_PID"; fail "fresh tool progress suppressed the old declared wait on a $shape pane"; }
   grep -F "stale: $window (paused " "$out" >/dev/null || fail "declared wait review lost its pause wording"
   grep -F 'possible wedge' "$out" >/dev/null && fail "fresh-progress declared wait used the wedge ladder"
   [ ! -e "$state/.wedge-escalations-$key" ] || fail "declared wait retained a wedge ladder"
@@ -2813,9 +2848,17 @@ test_busy_progress_park_review() {  # stable|ticking
   set_mtime $(( $(date +%s) - 4000 )) "$state/.paused-resurfaced-$key"
   touch "$state/progress-park-$shape.turn-progress"
   claude_busy_watch "$dir" "$window" "$out"
-  wait_for_exit "$CB_PID" 150 || fail "fresh progress suppressed the next declared wait interval"
+  wait_for_exit "$CB_PID" 150 || { reap "$CB_PID"; fail "fresh progress suppressed the next declared wait interval"; }
   grep -F 'possible wedge' "$out" >/dev/null && fail "next declared wait interval used the wedge ladder"
   pass "a $shape busy pane with fresh tool progress reviews its declared wait once per interval"
+}
+
+test_busy_real_state_declared_wait_review() {
+  local shape failed=0
+  for shape in stable ticking; do
+    (test_busy_progress_park_review "$shape" real) || failed=1
+  done
+  return "$failed"
 }
 
 # Marker identities must preserve punctuation across status, pane and heartbeat paths.
@@ -2930,6 +2973,7 @@ u09_failed=0
 (test_capture_failure_preserves_pause_and_secondmate_ownership) || u09_failed=1
 (test_busy_progress_park_review stable) || u09_failed=1
 (test_busy_progress_park_review ticking) || u09_failed=1
+(test_busy_real_state_declared_wait_review) || u09_failed=1
 [ "$u09_failed" -eq 0 ] || exit 1
 
 test_stale_is_terminal_classifier
