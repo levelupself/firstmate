@@ -36,7 +36,8 @@ document:
 commands:
   lint: 'bin/fm-lint.sh'
 
-# Store test evidence in this repo so it is committed alongside the change instead of kept in a temp dir.
+# Publish each run's test evidence to the orphan no-mistakes/evidence branch on the push target.
+# It shares no history with code branches, so it is never committed to a feature or the default branch.
 test:
   evidence:
     store_in_repo: true
