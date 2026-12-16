@@ -400,13 +400,17 @@ long_run_alive() {  # <task>
 # captain-held:) takes the bounded pause cadence only while busy_park_check's
 # authoritative reconciliation permits it. Fresh tool progress alone does not
 # cancel a genuine wait. BUSY_BOUND_PARKED=1 preserves that cadence's tracking.
+# A working verdict can also describe a polling turn. Review its remaining
+# declaration on the same cadence without granting it pause protection.
 busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-count-file> <hash>
-  local win=$1 task=$2 busy=$3 ssf=$4 ewf=$5 h=$6 label
+  local win=$1 task=$2 busy=$3 ssf=$4 ewf=$5 h=$6 label declared=0
   BUSY_BOUND_PARKED=0
-  if [ "$busy" -eq 0 ] && status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")" \
-    && busy_park_check "$win" "$task" "$h"; then
-    BUSY_BOUND_PARKED=1
-    return 0
+  if [ "$busy" -eq 0 ] && status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")"; then
+    declared=1
+    if busy_park_check "$win" "$task" "$h"; then
+      BUSY_BOUND_PARKED=1
+      return 0
+    fi
   fi
   if [ "$busy" -eq 0 ] && busy_turn_over_age "$task"; then
     if ! long_run_alive "$task"; then
@@ -419,6 +423,7 @@ busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-coun
         fi
       fi
       wedge_timer_check "$win" "$ssf" "$label" "$ewf"
+      if [ "$declared" -eq 1 ]; then resurface_declared_wait "$win" "$task"; fi
       return 0
     fi
     if [ -e "$ssf" ] || [ -e "$ewf" ]; then
@@ -426,6 +431,7 @@ busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-coun
     fi
   fi
   rm -f "$ssf" "$ewf"
+  if [ "$declared" -eq 1 ]; then resurface_declared_wait "$win" "$task"; fi
 }
 
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
@@ -439,18 +445,26 @@ busy_bound_check() {  # <window> <task> <busy-now> <since-file> <escalation-coun
 # re-surface epoch so, once past the window, it fires once per window rather than
 # every poll. Advances the stale suppressor to <hash> and flags the key paused.
 handle_paused_stale() {  # <window> <task> <hash>
-  local win=$1 task=$2 h=$3 key reason
+  local win=$1 task=$2 h=$3 key
   key=$(fm_supervision_marker_key "$win")
   printf '%s' "$h" > "$STATE/.stale-$key"
   : > "$STATE/.paused-$key"
   rm -f "$STATE/.stale-since-$key" "$STATE/.wedge-escalations-$key"
+  resurface_declared_wait "$win" "$task"
+  triage_log "absorbed stale (paused, awaiting external, age ${PAUSE_AGE}s): $win"
+}
+
+# The declaration's review clock is shared by accepted parks and busy working
+# turns. Publish the durable event before advancing it, in either case.
+resurface_declared_wait() {  # <window> <task>
+  local win=$1 task=$2 key reason
+  key=$(fm_supervision_marker_key "$win")
   if pause_resurface_due "$win" "$task"; then
     reason="stale: $win (paused ${PAUSE_AGE}s, awaiting external - declared pause, rechecked on a long cadence not a wedge; confirm the wait still holds)"
     fm_wake_append stale "$win" "$reason" || exit 1
     date +%s > "$STATE/.paused-resurfaced-$key"
     wake "$reason"
   fi
-  triage_log "absorbed stale (paused, awaiting external, age ${PAUSE_AGE}s): $win"
 }
 
 # pause_resurface_due: 0 iff a declared park on <window> is due its once-per-window
@@ -532,7 +546,9 @@ capture_failure_check() {  # <window> <task> <kind> <key>
 clear_pause_state() {  # <window>
   local win=$1 key
   key=$(fm_supervision_marker_key "$win")
-  rm -f "$STATE/.paused-$key" "$STATE/.paused-rechecked-$key" "$STATE/.paused-resurfaced-$key"
+  # A working-state transition ends pause absorption, not the status declaration.
+  # Its independent review clock is retired when the declaration itself ends.
+  rm -f "$STATE/.paused-$key" "$STATE/.paused-rechecked-$key"
 }
 
 clear_pause_tracking() {  # <window>
@@ -1286,8 +1302,9 @@ EOF
     task=$(window_to_task "$w" "$STATE")
     key=$(fm_supervision_marker_key "$w")
     last=$(last_status_line "$STATE/$task.status")
-    if ! status_is_paused_or_captain_held "$last" && [ -e "$STATE/.paused-$key" ]; then
-      clear_pause_tracking "$w"
+    if ! status_is_paused_or_captain_held "$last"; then
+      if [ -e "$STATE/.paused-$key" ]; then clear_pause_tracking "$w"; fi
+      rm -f "$STATE/.paused-resurfaced-$key"
     fi
     if [ "$kind" = secondmate ] && ! status_is_paused "$last"; then
       continue
