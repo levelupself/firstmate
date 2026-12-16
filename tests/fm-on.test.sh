@@ -249,7 +249,15 @@ for candidate in "${MANAGER_DIRS[@]}"; do
   [ -d "$candidate" ] && [ ! -L "$candidate" ] && expect_dir "$candidate"
 done
 for candidate in "${OPTIONAL_DIRS[@]}"; do
-  [ -d "$candidate" ] && [ ! -L "$candidate" ] && expect_dir "$candidate"
+  [ -d "$candidate" ] || continue
+  if [ -L "$candidate" ]; then
+    case "$candidate" in
+      "$ACCOUNT_HOME/.nix-profile/bin"|"/etc/profiles/per-user/$ACCOUNT_USER/bin"|/run/current-system/sw/bin)
+        candidate=$(CDPATH='' cd -- "$candidate" && pwd -P) ;;
+      *) continue ;;
+    esac
+  fi
+  expect_dir "$candidate"
 done
 for fixed in /usr/bin /bin /usr/sbin /sbin; do expect_dir "$fixed"; done
 
