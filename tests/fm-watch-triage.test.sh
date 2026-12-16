@@ -2787,11 +2787,12 @@ test_capture_failure_preserves_pause_and_secondmate_ownership() {
 }
 
 test_busy_progress_park_review() {  # stable|ticking
-  local shape=$1 state_reader=${2:-stub} dir state out window key ticker='' rc verdict
+  local shape=$1 state_reader=${2:-stub} dir state out window key ticker='' rc verdict id
   local FM_CREW_STATE_BIN=${FM_CREW_STATE_BIN:-$ROOT/bin/fm-crew-state.sh}
   export FM_CREW_STATE_BIN
-  window="test:fm-progress-park-$shape"
-  claude_busy_case "progress-park-$shape" "progress-park-$shape" "$window" \
+  id="progress-park-$shape-$state_reader"
+  window="test:fm-$id"
+  claude_busy_case "$id" "$id" "$window" \
     'paused: waiting for an upstream release' 4000 old fresh
   dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
   key=$(fm_supervision_marker_key "$window")
@@ -2800,7 +2801,7 @@ test_busy_progress_park_review() {  # stable|ticking
     git -C "$dir/wt" init -q
     git -C "$dir/wt" -c user.name=fmtest -c user.email=fmtest@example.invalid \
       commit -q --allow-empty -m init
-    printf 'worktree=%s\nbackend=tmux\n' "$dir/wt" >> "$state/progress-park-$shape.meta"
+    printf 'worktree=%s\nbackend=tmux\n' "$dir/wt" >> "$state/$id.meta"
     cat > "$dir/fakebin/no-mistakes" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -2820,16 +2821,16 @@ case "${1:-}" in
 esac
 SH
     chmod +x "$dir/fakebin/no-mistakes" "$dir/fakebin/tmux"
-    record_claude_busy "$state" "progress-park-$shape"
+    record_claude_busy "$state" "$id"
     FM_CREW_STATE_BIN="$ROOT/bin/fm-crew-state.sh"
     verdict=$(PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
       FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
-      "$FM_CREW_STATE_BIN" "progress-park-$shape")
+      "$FM_CREW_STATE_BIN" "$id")
     assert_contains "$verdict" 'state: working · source: pane' \
       'a polling turn must exercise the real busy worker-state verdict'
   fi
   if [ "$shape" = ticking ]; then
-    ( i=0; while :; do printf '* Incubating... (%ss)' "$i" > "$dir/pane.txt"; touch "$state/progress-park-$shape.turn-progress"; i=$((i + 1)); sleep 0.3; done ) &
+    ( i=0; while :; do printf '* Incubating... (%ss)' "$i" > "$dir/pane.txt"; touch "$state/$id.turn-progress"; i=$((i + 1)); sleep 0.3; done ) &
     ticker=$!
   fi
   claude_busy_watch "$dir" "$window" "$out"
@@ -2846,7 +2847,7 @@ SH
   reap "$CB_PID"
   ack_stopped_cycle "$state" || fail "could not acknowledge intentional declared wait stop"
   set_mtime $(( $(date +%s) - 4000 )) "$state/.paused-resurfaced-$key"
-  touch "$state/progress-park-$shape.turn-progress"
+  touch "$state/$id.turn-progress"
   claude_busy_watch "$dir" "$window" "$out"
   wait_for_exit "$CB_PID" 150 || { reap "$CB_PID"; fail "fresh progress suppressed the next declared wait interval"; }
   grep -F 'possible wedge' "$out" >/dev/null && fail "next declared wait interval used the wedge ladder"
@@ -2858,7 +2859,23 @@ test_busy_real_state_declared_wait_review() {
   for shape in stable ticking; do
     (test_busy_progress_park_review "$shape" real) || failed=1
   done
+  (test_busy_declared_wait_keeps_working_bound) || failed=1
   return "$failed"
+}
+
+test_busy_declared_wait_keeps_working_bound() {
+  local dir state out window
+  window='test:fm-busy-wait-working-bound'
+  claude_busy_case busy-wait-working-bound busy-wait-working-bound "$window" \
+    'paused: waiting for an upstream release' 600 old old
+  dir=$CB_DIR; state="$dir/state"; out="$dir/watch.out"
+  FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' \
+    claude_busy_watch "$dir" "$window" "$out"
+  wait_for_exit "$CB_PID" 150 || { reap "$CB_PID"; fail 'a declared wait suppressed the genuine working busy-turn bound'; }
+  grep -F 'possible wedge' "$out" >/dev/null \
+    || fail "a genuine working busy turn lost its bound under a declared wait: $(cat "$out")"
+  pass 'a declared wait does not remove the ordinary bound from a genuinely working busy turn'
 }
 
 # Marker identities must preserve punctuation across status, pane and heartbeat paths.
