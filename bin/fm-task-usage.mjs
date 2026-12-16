@@ -6,7 +6,7 @@
 // Usage: fm-task-usage.sh <id> [--json|--snapshot]
 // Every read joins codeburn session rows by provider/sessionId against exact
 // local stamps. No date, encoded project path, or ancestry decides ownership.
-// The report comes from the host-wide shared scan in fm-codeburn-sessions.mjs.
+// The report comes from the host-wide shared usage store in fm-codeburn-sessions.mjs.
 import fs from 'node:fs'
 import path from 'node:path'
 import {data,state,taskDir,read,json,identity,index} from './fm-task-session.mjs'
@@ -33,22 +33,22 @@ try {
     const task=identity(id)
     if(task.spawned_at!==meta.spawned_at) throw new Error(`task creation identity mismatch in ${metaPath}`)
     const owned=index(id), keys=new Map(owned.map(s=>[s.provider+'\0'+s.id,s]))
-    // Live reads share one recent host-wide scan; a snapshot measures a scan
-    // started after its request, and no read accepts a scan older than the
+    // Live reads share one recent host-wide ingest; a snapshot measures an ingest
+    // started after its request, and no read accepts an ingest older than the
     // persisted snapshot, so measured totals never regress.
-    // A reused scan missing a session whose file changed since that scan
-    // started is retried once against a scan started after this read's request.
+    // A reused ingest missing a session whose file changed since that ingest
+    // started is retried once against an ingest started after this read's request.
     const requested=Date.now(), ttl=Number(process.env.FM_CODEBURN_CACHE_TTL||60)
     let minStartMs=mode==='--snapshot'?requested:requested-(Number.isFinite(ttl)&&ttl>=0?ttl:60)*1000
     if(fs.existsSync(snapshot)) minStartMs=Math.max(minStartMs,fs.statSync(snapshot).mtimeMs)
     const timeout=Number(process.env.FM_TASK_USAGE_TIMEOUT||60)
     const reportPath='codeburn sessions report'
     const timeoutMs=Number.isFinite(timeout)&&timeout>0?timeout*1000:60000
-    let scan=sharedSessions({minStartMs,timeoutMs})
+    let scan=sharedSessions({minStartMs,timeoutMs,keys:owned})
     if(scan.started_ms<requested&&Array.isArray(scan.report)) {
       const rows=new Set(scan.report.map(row=>row.provider+'\0'+row.sessionId))
       const changed=session=>{ try { return fs.statSync(session.file).mtimeMs>=scan.started_ms } catch { return true } }
-      if([...keys].some(([key,session])=>!rows.has(key)&&changed(session))) scan=sharedSessions({minStartMs:requested,timeoutMs:Math.max(0,requested+timeoutMs-Date.now())})
+      if([...keys].some(([key,session])=>!rows.has(key)&&changed(session))) scan=sharedSessions({minStartMs:requested,timeoutMs:Math.max(0,requested+timeoutMs-Date.now()),keys:owned})
     }
     const report=scan.report
     if(!Array.isArray(report)) throw new Error(`unsupported codeburn session report in ${reportPath}`)

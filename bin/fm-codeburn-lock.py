@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Internal stable-inode scan lock for fm-codeburn-sessions.mjs.
+"""Internal stable-inode ingest lock for fm-codeburn-sessions.mjs.
 
 Python's standard-library flock works on Linux and macOS, without requiring
 the Linux-only flock CLI. Never unlink this file: an abandoned kernel lock is
 released by process exit. Exec preserves ownership across the Node worker and
 its scanner, including when the requesting parent exits.
-Arguments: lock-path deadline-ms node-bin worker-module cache-file min-start-ms.
+Arguments: lock-path deadline-ms node-bin worker-module store-source min-start-ms.
 """
 import errno
 import fcntl
@@ -15,7 +15,7 @@ import time
 
 
 def main():
-    lock, deadline, node, worker, cache, min_start = sys.argv[1:]
+    lock, deadline, node, worker, source, min_start = sys.argv[1:]
     deadline = float(deadline)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     while True:
@@ -30,7 +30,7 @@ def main():
                 raise
             time.sleep(min(0.05, remaining))
     os.set_inheritable(fd, True)
-    os.execv(node, [node, worker, '--locked-scan', cache, min_start, str(deadline), str(fd)])
+    os.execv(node, [node, worker, '--locked-scan', source, min_start, str(deadline), str(fd)])
 
 
 if __name__ == '__main__':

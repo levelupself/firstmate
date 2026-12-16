@@ -3,7 +3,7 @@
 # Usage: fm-task-usage.sh <task-id> [--json|--snapshot]
 # See fm-task-session.mjs for write-once launch identities and fm-task-usage.mjs
 # for the snapshot schema, bounded report query, and session-ID join, and
-# fm-codeburn-sessions.mjs for the host-wide shared scan.
+# fm-codeburn-sessions.mjs for the host-wide shared usage store.
 set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in -h|--help) sed -n '2,6s/^# //p' "$0"; exit 0 ;; esac

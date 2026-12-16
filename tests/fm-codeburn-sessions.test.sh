@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# The codeburn full session scan is shared host-wide: concurrent usage reads
-# coalesce into one scan, scans never overlap, and reuse never serves data older
-# than a read is entitled to.
+# The codeburn usage ingest is shared host-wide: concurrent usage reads
+# coalesce into one ingest, ingests never overlap, and reuse never serves data
+# older than a read is entitled to.
 set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-codeburn-sessions)
+fm_test_postgres || { echo 'skip: postgres server binaries not found'; exit 0; }
 node "$ROOT/tests/fm-codeburn-sessions-races.mjs" run "$ROOT/bin/fm-codeburn-sessions.mjs" "$TMP_ROOT/races" \
   || fail 'controlled abandoned-lock recovery races'
 export FM_HOME="$TMP_ROOT/home"
@@ -19,16 +20,14 @@ export SCAN_LOG="$TMP_ROOT/scans.log"
 export SCAN_INFLIGHT="$TMP_ROOT/inflight"
 export SCAN_SECONDS=1
 mkdir -p "$FM_HOME/state" "$FM_HOME/data" "$CODEX_HOME/sessions" "$CLAUDE_CONFIG_DIR" "$TMP_ROOT/pool"
-# The stub logs every full scan and records any overlap with another scan.
-cat > "$FM_CODEBURN_BIN" <<'STUB'
-#!/usr/bin/env bash
+# The stub logs every open-window scan and records any overlap with another scan.
+fm_fake_codeburn "$FM_CODEBURN_BIN" <<'STUB'
 mkdir "$SCAN_INFLIGHT" 2>/dev/null || echo overlap >> "$SCAN_LOG"
 echo "scan $*" >> "$SCAN_LOG"
 sleep "$SCAN_SECONDS"
 cat "$FM_USAGE_FIXTURE"
 rmdir "$SCAN_INFLIGHT" 2>/dev/null || true
 STUB
-chmod +x "$FM_CODEBURN_BIN"
 SESSION="$ROOT/bin/fm-task-session.mjs"
 USAGE="$ROOT/bin/fm-task-usage.sh"
 TASKS="t1 t2 t3 t4 t5"
@@ -60,14 +59,14 @@ for task in $TASKS; do
   "$USAGE" "$task" --json > "$TMP_ROOT/$task.json" 2>"$TMP_ROOT/$task.err" &
 done
 wait
-[ "$(scans)" = 1 ] || fail "five concurrent live reads ran $(scans) full scans: $(cat "$SCAN_LOG")"
-assert_no_overlap 'concurrent live reads overlapped full scans'
+[ "$(scans)" = 1 ] || fail "five concurrent live reads ran $(scans) ingests: $(cat "$SCAN_LOG")"
+assert_no_overlap 'concurrent live reads overlapped ingests'
 i=0
 for task in $TASKS; do
   i=$((i + 1))
   [ "$(cost_of "$TMP_ROOT/$task.json")" = "$i" ] || fail "$task read the wrong spend: $(cat "$TMP_ROOT/$task.json" "$TMP_ROOT/$task.err")"
 done
-pass 'concurrent live reads coalesce into one full scan with per-task spend intact'
+pass 'concurrent live reads coalesce into one ingest with per-task spend intact'
 
 # A fresh live read inside the reuse window serves the shared result.
 "$USAGE" t1 --json > "$TMP_ROOT/again.json" || fail 'reuse read failed'
@@ -84,18 +83,18 @@ write_fixture 2
 [ "$(cost_of "$TMP_ROOT/after.json")" = 4 ] || fail 'a live read after a snapshot served an older scan'
 pass 'snapshots always measure a fresh scan and later live reads never regress'
 
-# Concurrent snapshots never overlap full scans.
+# Concurrent snapshots never overlap ingests.
 write_fixture 3
 for task in t3 t4 t5; do
   "$USAGE" "$task" --snapshot >/dev/null 2>"$TMP_ROOT/$task.snap.err" &
 done
 wait
-assert_no_overlap 'concurrent snapshots overlapped full scans'
+assert_no_overlap 'concurrent snapshots overlapped ingests'
 for task in t3 t4 t5; do
   [ -f "$FM_HOME/data/$task/usage.json" ] || fail "$task snapshot missing: $(cat "$TMP_ROOT/$task.snap.err")"
 done
 [ "$(cost_of "$FM_HOME/data/t5/usage.json")" = 15 ] || fail 'concurrent snapshot measured stale spend'
-pass 'concurrent snapshots serialize their full scans'
+pass 'concurrent snapshots serialize their ingests'
 
 # With reuse disabled, a live read still rescans.
 before=$(scans)
@@ -156,14 +155,14 @@ FM_CODEBURN_CACHE_TTL=0 "$USAGE" t1 --json >/dev/null || fail 'an abandoned kern
 [ "$(scans)" = $((before + 1)) ] || fail 'a read did not refresh after the kernel lock owner exited'
 pass 'an abandoned kernel scan lock releases without pathname reclamation'
 
-# The fleet snapshot over every task triggers at most one full scan.
-rm -rf "$FM_CODEBURN_CACHE_DIR"
+# The fleet snapshot over every task triggers at most one ingest.
+fm_test_postgres_db fleet || fail 'create a fresh usage store for the fleet snapshot'
 : > "$SCAN_LOG"
 out=$(FM_FLEET_USAGE_TIMEOUT=30 "$ROOT/bin/fm-fleet-snapshot.sh" --json 2>/dev/null) || fail 'fleet snapshot failed'
-[ "$(scans)" = 1 ] || fail "fleet snapshot over five tasks ran $(scans) full scans"
+[ "$(scans)" = 1 ] || fail "fleet snapshot over five tasks ran $(scans) ingests"
 printf '%s' "$out" | jq -e '[.tasks[] | select(.usage.schema == "fm-task-usage.v3")] | length == 5' >/dev/null \
   || fail "fleet snapshot lost per-task usage: $out"
-pass 'a fleet snapshot over many tasks runs one full scan'
+pass 'a fleet snapshot over many tasks runs one ingest'
 
 # A task that registers a session after the shared scan started still reads its
 # rows: the reused scan lacks them, so the read waits for one fresh scan.
@@ -174,7 +173,7 @@ printf 't6 %s\n' "$stamp" >> "$TMP_ROOT/stamps"
 write_fixture 1
 "$USAGE" t6 --json > "$TMP_ROOT/t6.json" 2>"$TMP_ROOT/t6.err" || fail "a session newer than the shared scan was unavailable: $(cat "$TMP_ROOT/t6.err")"
 [ "$(cost_of "$TMP_ROOT/t6.json")" = 6 ] || fail "t6 read the wrong spend: $(cat "$TMP_ROOT/t6.json")"
-[ "$(scans)" = 2 ] || fail "a reused scan missing a new session ran $(scans) full scans"
+[ "$(scans)" = 2 ] || fail "a reused scan missing a new session ran $(scans) ingests"
 "$USAGE" t1 --json >/dev/null || fail 'read after the refresh failed'
 [ "$(scans)" = 2 ] || fail 'a read with every session present rescanned'
 pass 'a reused scan missing a newly registered session refreshes once'
@@ -198,10 +197,61 @@ for _ in 1 2 3; do
   if "$USAGE" t7 --json >/dev/null 2>"$TMP_ROOT/t7.err"; then fail 'a rowless session read reported usage'; fi
 done
 assert_contains "$(cat "$TMP_ROOT/t7.err")" 'codeburn rows unavailable' 'a rowless session names its missing rows'
-[ "$(scans)" = "$before" ] || fail "an unchanged rowless session ran $(( $(scans) - before )) extra full scans"
+[ "$(scans)" = "$before" ] || fail "an unchanged rowless session ran $(( $(scans) - before )) extra ingests"
 touch "$CODEX_HOME/sessions/t7.jsonl"
 "$USAGE" t7 --json >/dev/null 2>&1 && fail 'a rowless session read reported usage after its file changed'
 [ "$(scans)" = $((before + 1)) ] || fail 'a session file changed after the reused scan did not refresh it once'
 "$USAGE" t7 --json >/dev/null 2>&1 && fail 'a rowless session read reported usage after the refresh'
 [ "$(scans)" = $((before + 1)) ] || fail 'a rowless session rescanned after the refresh already covered its file'
 pass 'only a session file changed after the reused scan triggers a fresh scan'
+
+# Ingest is incremental: history before yesterday is read from codeburn once and
+# sealed in the store, while later refreshes query only the open recent window.
+fm_test_postgres_db incremental || fail 'create the incremental usage store'
+export CODEBURN_SEALED_LOG="$TMP_ROOT/sealed.log"
+: > "$SCAN_LOG"
+: > "$CODEBURN_SEALED_LOG"
+write_fixture 1
+"$USAGE" t1 --json >/dev/null || fail 'bootstrap ingest read failed'
+FM_CODEBURN_CACHE_TTL=0 "$USAGE" t1 --json >/dev/null || fail 'incremental ingest read failed'
+node - "$SCAN_LOG" "$CODEBURN_SEALED_LOG" <<'JS' || fail "ingest windows were not incremental: $(cat "$SCAN_LOG" "$CODEBURN_SEALED_LOG")"
+const fs=require('fs')
+const lines=f=>fs.readFileSync(f,'utf8').split('\n').filter(Boolean)
+const arg=(line,name)=>{const m=line.match(new RegExp(`(?:^| )${name} (\\S+)`));return m&&m[1]}
+const scans=lines(process.argv[2]), sealed=lines(process.argv[3])
+if(scans.length!==2||sealed.length!==1) process.exit(1)
+if([...scans,...sealed].some(line=>line.includes('--period'))) process.exit(1)
+if(arg(sealed[0],'--from')!=='1970-01-01') process.exit(1)
+if(scans.some(line=>!(arg(line,'--from')>arg(sealed[0],'--to')))) process.exit(1)
+JS
+rows=$(psql -X -A -t -d "$FM_USAGE_PG_DSN" -c 'SELECT count(*) FROM codeburn_session_usage' 2>&1) \
+  || fail "the usage table is not queryable: $rows"
+[ "$rows" -ge 5 ] || fail "the usage table holds $rows rows, expected the ingested sessions"
+pass 'history is sealed once and later ingests query only the open window into the usage table'
+
+# One session's usage split across sealed history and the open window reports
+# its combined totals, and sealed rows persist without being queried again.
+fm_test_postgres_db split || fail 'create the split-window usage store'
+export FM_USAGE_SEALED_FIXTURE="$TMP_ROOT/sealed.json"
+printf '%s\n' '[{"sessionId":"t1","provider":"codex","models":["GPT-4"],"calls":2,"cost":10,"inputTokens":1,"outputTokens":2,"cacheReadTokens":3,"cacheWriteTokens":4}]' > "$FM_USAGE_SEALED_FIXTURE"
+write_fixture 1
+"$USAGE" t1 --json > "$TMP_ROOT/split.json" || fail 'split-window read failed'
+unset FM_USAGE_SEALED_FIXTURE
+FM_CODEBURN_CACHE_TTL=0 "$USAGE" t1 --json > "$TMP_ROOT/split-again.json" || fail 'split-window refresh failed'
+for out in "$TMP_ROOT/split.json" "$TMP_ROOT/split-again.json"; do
+  jq -e '.cost_usd == 11 and .calls == 3 and .sessions == 1
+    and .tokens == {"input":11,"output":22,"cache_read":33,"cache_write":4}
+    and .actual_models == ["GPT-4","GPT-5"] and ([.models[].cost_usd] == [null,null])' "$out" >/dev/null \
+    || fail "split-window session lost its combined totals: $(cat "$out")"
+done
+pass 'a session split across sealed history and the open window reports combined totals'
+
+# An unreachable usage store refuses by name before running any codeburn query.
+before=$(scans)
+if FM_CODEBURN_CACHE_TTL=0 FM_USAGE_PG_DSN="postgresql:///absent?host=$TMP_ROOT/no-socket" \
+  "$USAGE" t1 --json >/dev/null 2>"$TMP_ROOT/store.err"; then
+  fail 'a read without a reachable usage store reported usage'
+fi
+assert_contains "$(cat "$TMP_ROOT/store.err")" 'usage store' 'an unreachable store names the usage store'
+[ "$(scans)" = "$before" ] || fail 'a read without a reachable usage store still ran codeburn'
+pass 'an unreachable usage store refuses without scanning'

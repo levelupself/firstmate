@@ -164,6 +164,7 @@ assert_meta_profile() {
 test_repeated_spawn_preserves_creation_and_joins_spend() {
   local rec id out launch attempt timestamp
   id=profile-repeated-identity
+  fm_test_postgres || fail 'repeated-spawn spend join needs Postgres server binaries for the usage store'
   rec=$(make_spawn_case repeated-identity claude "$id")
   read_case_record "$rec"
   cat > "$FAKEBIN_DIR/date" <<'SH'
@@ -196,8 +197,7 @@ assert.equal(rows.length,Number(count))
 assert.equal(new Set(rows.map(x=>x.stamp)).size,Number(count))
 fs.writeFileSync(home+'/usage-fixture.json',JSON.stringify(rows.map((row,i)=>({sessionId:row.stamp,provider:'claude',models:['fixture'],calls:1,cost:i+2,inputTokens:1,outputTokens:1,cacheReadTokens:0,cacheWriteTokens:0}))))
 NODE
-    cat > "$FAKEBIN_DIR/codeburn" <<'SH'
-#!/usr/bin/env bash
+    fm_fake_codeburn "$FAKEBIN_DIR/codeburn" <<'SH'
 cat "$FM_HOME/usage-fixture.json"
 SH
     out=$(FM_HOME="$HOME_DIR" FM_DATA_OVERRIDE="$HOME_DIR/data" FM_STATE_OVERRIDE="$HOME_DIR/state" \

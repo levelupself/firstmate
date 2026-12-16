@@ -91,6 +91,7 @@ FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") || {
 
 fm_test_cleanup() {
   local d
+  fm_test_stop_postgres
   for d in "${FM_TEST_CLEANUP_DIRS[@]:-}"; do
     [ -n "$d" ] && rm -rf "$d"
   done
@@ -125,6 +126,91 @@ if [ -z "${FM_CODEBURN_CACHE_DIR:-}" ]; then
   export FM_CODEBURN_CACHE_DIR
 fi
 export FM_CODEBURN_CACHE_TTL=${FM_CODEBURN_CACHE_TTL:-0}
+# Usage reads must never ingest fixture rows into the operator's real usage
+# database, so the default store is unreachable until a test opts into a
+# throwaway cluster with fm_test_postgres.
+export FM_USAGE_PG_DSN="postgresql:///fm_test_unconfigured?host=/nonexistent-fm-test-usage-store"
+
+# --- throwaway Postgres usage store -----------------------------------------
+#
+# fm_test_postgres starts a private socket-only cluster, exports
+# FM_USAGE_PG_DSN at its database, and stops it from fm_test_cleanup. Call it
+# directly, never inside $(...), so the export reaches the test shell. It
+# returns 1 when no Postgres server binaries are installed; callers print a
+# `skip:` line for that gate. fm_test_postgres_db <name> creates and selects a
+# fresh database in the same cluster.
+FM_TEST_PG_REGISTRY="$FM_TEST_CLEANUP_REGISTRY.pg"
+
+fm_test_postgres_bindir() {
+  local dir
+  if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
+    dirname "$(command -v initdb)"
+    return 0
+  fi
+  # Debian-family layouts keep server binaries off PATH; take the newest major.
+  local found=
+  for dir in /usr/lib/postgresql/*/bin; do
+    [ -x "$dir/initdb" ] && [ -x "$dir/pg_ctl" ] && found=$dir
+  done
+  [ -n "$found" ] && printf '%s\n' "$found"
+}
+
+fm_test_postgres() {
+  local bindir base root
+  command -v psql >/dev/null 2>&1 || return 1
+  bindir=$(fm_test_postgres_bindir) || return 1
+  # Unix socket paths are limited to about 100 bytes.
+  base=${TMPDIR:-/tmp}
+  [ "${#base}" -le 60 ] || base=/tmp
+  root=$(mktemp -d "$base/fmpg.XXXXXX") || return 1
+  printf '%s\n' "$root" >> "$FM_TEST_CLEANUP_REGISTRY"
+  "$bindir/initdb" -D "$root/data" -A trust -E UTF8 --locale=C --no-sync >"$root/initdb.log" 2>&1 \
+    || { cat "$root/initdb.log" >&2; return 1; }
+  printf '%s %s\n' "$bindir" "$root/data" >> "$FM_TEST_PG_REGISTRY"
+  "$bindir/pg_ctl" -D "$root/data" -l "$root/server.log" -w -s \
+    -o "-k $root -c listen_addresses='' -c fsync=off" start >/dev/null \
+    || { cat "$root/server.log" >&2; return 1; }
+  FM_TEST_PG_HOST=$root
+  export FM_USAGE_PG_DSN="postgresql:///postgres?host=$root"
+}
+
+fm_test_postgres_db() {
+  psql -X -q -d "postgresql:///postgres?host=$FM_TEST_PG_HOST" -c "CREATE DATABASE \"$1\"" >/dev/null || return 1
+  export FM_USAGE_PG_DSN="postgresql:///$1?host=$FM_TEST_PG_HOST"
+}
+
+fm_test_stop_postgres() {
+  local bindir data
+  [ -f "$FM_TEST_PG_REGISTRY" ] || return 0
+  while read -r bindir data; do
+    [ -n "$data" ] && "$bindir/pg_ctl" -D "$data" -m immediate -w -s stop >/dev/null 2>&1
+  done < "$FM_TEST_PG_REGISTRY"
+  rm -f "$FM_TEST_PG_REGISTRY"
+}
+
+# fm_fake_codeburn <path>: writes a codeburn stub from the body on stdin, whose
+# fixtures model only usage in the open (recent) window. An ingest asks for
+# sealed history windows ending before today; the stub answers those with
+# FM_USAGE_SEALED_FIXTURE when set, otherwise with no rows, appending each to
+# CODEBURN_SEALED_LOG when set, and runs the body for every other query.
+fm_fake_codeburn() {
+  {
+    cat <<'STUB'
+#!/usr/bin/env bash
+prev=
+for arg in "$@"; do
+  if [ "$prev" = --to ] && [[ "$arg" < "$(date -u +%F)" ]]; then
+    [ -z "${CODEBURN_SEALED_LOG:-}" ] || echo "sealed $*" >> "$CODEBURN_SEALED_LOG"
+    if [ -n "${FM_USAGE_SEALED_FIXTURE:-}" ]; then cat "$FM_USAGE_SEALED_FIXTURE"; else echo '[]'; fi
+    exit 0
+  fi
+  prev=$arg
+done
+STUB
+    cat
+  } > "$1"
+  chmod +x "$1"
+}
 
 # fm_test_reap_orphans: best-effort sweep for fixture roots left behind by a
 # prior run that was killed hard enough to skip the traps above (e.g. a

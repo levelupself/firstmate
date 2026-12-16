@@ -20,7 +20,7 @@ The session-report shape, session-ID correspondence, and cost fields are version
 Codeburn's call export rounds costs to currency precision and is unsuitable for this attribution path.
 For sessions containing multiple models, task totals remain exact but amounts for the affected models are unknown rather than split speculatively.
 The portable attribution tests use fixtures; the real-CLI creation guard is linked from `docs/verification/runtime-backends.md`.
-The query requests the full history; dates do not filter ownership.
+The usage store covers the full history; dates do not filter ownership.
 Unreadable stores, missing launch sessions, missing usage rows, and missing or changed previously snapshotted session files produce errors identifying their paths, never zero totals.
 A live read is read-only; a snapshot preserves measured source paths and counters so later capture refuses lost sources and decreasing totals.
 Session files removed before any measurement cannot be reconstructed; launch receipts still require a matching main session, but previously unobserved descendants cannot be proven complete.
@@ -33,13 +33,19 @@ Snapshot capture then follows the append-and-enqueue lifecycle contract in [`eff
 Legacy snapshots remain readable without being rewritten or backfilled.
 
 Usage queries are best effort and bounded by `FM_TASK_USAGE_TIMEOUT` (default 60 seconds).
-The full codeburn session scan is shared host-wide through `bin/fm-codeburn-sessions.mjs`: at most one scan runs at a time, and concurrent reads wait for and reuse its result instead of starting their own.
-Usage scans require Python 3's standard-library file locking on Linux and macOS; if unavailable, fresh usage is unavailable rather than scanned without exclusion.
-A live read reuses a shared scan started within `FM_CODEBURN_CACHE_TTL` seconds (default 60), while a snapshot always measures a scan started after its request.
-When a reused scan lacks a row for an owned session whose file changed after that scan started, the read waits once for a scan started after its request.
-No read accepts a scan older than the task's saved snapshot, so reported totals never move backward.
-A read that cannot obtain a qualifying scan within its timeout fails rather than starting another scan.
-Full-history session queries can exceed the former 15-second limit on large stores, so final capture allows a longer bounded wait.
+Reads query a host-wide Postgres usage store instead of running full-history codeburn scans, which cost tens of CPU-seconds on large session stores.
+The store is reached through the `psql` CLI at `FM_USAGE_PG_DSN` (default `postgresql:///firstmate_usage`); the database must already exist and accept the operator's role, and bootstrap does not check it.
+An unreachable store makes usage unavailable before any codeburn query runs, never zero totals.
+`bin/fm-codeburn-sessions.mjs` owns the ingest and its table layout: history through the day before yesterday (UTC) is queried from codeburn once and sealed, and each later ingest queries only the open window from yesterday onward.
+A read sums a session's rows across those windows, so totals match one full-history query without repeating it.
+Dropping the store's two tables forces a full re-ingest on the next read.
+At most one ingest runs at a time host-wide, and concurrent reads wait for and reuse its result instead of starting their own.
+Ingest exclusion requires Python 3's standard-library file locking on Linux and macOS; if unavailable, fresh usage is unavailable rather than ingested without exclusion.
+A live read reuses an ingest started within `FM_CODEBURN_CACHE_TTL` seconds (default 60), while a snapshot always measures an ingest started after its request.
+When a reused ingest lacks a row for an owned session whose file changed after that ingest started, the read waits once for an ingest started after its request.
+No read accepts an ingest older than the task's saved snapshot, so reported totals never move backward.
+A read that cannot obtain a qualifying ingest within its timeout fails rather than starting another ingest.
+The first ingest queries all history and can exceed short limits on large stores, so final capture allows a longer bounded wait.
 The fleet snapshot uses its shorter `FM_FLEET_USAGE_TIMEOUT` and may serve an existing reading marked `stale:true` when a fresh reading is unavailable.
 Cleanup removes the volatile usage cache while preserving the durable snapshot.
 The live demonstration of two sequential dispatched tasks sharing a reused local copy has not yet been observed, nor has an improved live capture rate; both require dispatches after deployment.

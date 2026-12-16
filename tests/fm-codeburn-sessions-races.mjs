@@ -12,6 +12,9 @@ const pause = file => {
 
 export async function scanner() {
   const {RACE_DIR: dir, RACE_ROLE: role} = process.env
+  // Sealed history windows end before today; only the open window carries rows.
+  const to = process.argv[process.argv.indexOf('--to') + 1]
+  const sealed = to < new Date().toISOString().slice(0, 10)
   try { fs.mkdirSync(path.join(dir, 'inflight')) }
   catch { fs.appendFileSync(path.join(dir, 'overlaps'), role + '\n') }
   fs.appendFileSync(path.join(dir, 'events'), `start ${role}\n`)
@@ -19,7 +22,7 @@ export async function scanner() {
   pause(path.join(dir, role + '.finish'))
   fs.appendFileSync(path.join(dir, 'events'), `end ${role}\n`)
   fs.rmSync(path.join(dir, 'inflight'), {recursive: true, force: true})
-  console.log(JSON.stringify([{value: role === 'A' ? 1 : role === 'B' ? 2 : 3}]))
+  console.log(JSON.stringify(sealed ? [] : [{provider: 'race', sessionId: 's', value: role === 'A' ? 1 : role === 'B' ? 2 : 3}]))
 }
 
 if (process.argv[2] === 'worker') {
@@ -122,9 +125,10 @@ if (process.argv[2] === 'worker') {
       }
       if (max !== 1 || exists('overlaps')) failures.push(`${kind}: maximum in-flight scanners was ${max}, expected 1`)
       if (kind === 'partial') {
-        const scan = fs.readdirSync(cache).find(file => file.endsWith('.scan'))
-        const text = fs.readFileSync(path.join(cache, scan), 'utf8')
-        if (JSON.parse(text.slice(text.indexOf('\n') + 1))[0].value !== 2) failures.push('partial: stale scan overwrote the newer cache result')
+        Object.assign(process.env, {FM_CODEBURN_CACHE_DIR: cache, FM_CODEBURN_BIN: scannerBin})
+        const {sharedSessions} = await import(module)
+        const stored = sharedSessions({minStartMs: 0, timeoutMs: 15000, keys: [{provider: 'race', id: 's'}]})
+        if (stored.report[0]?.value !== 2) failures.push('partial: stale ingest overwrote the newer stored result')
       }
     } finally {
       for (const name of ['resume-rename', 'resume-moved', 'A.finish', 'B.finish', 'C.finish']) release(name)
@@ -132,5 +136,5 @@ if (process.argv[2] === 'worker') {
     }
   }
   if (failures.length) throw new Error(failures.join('\n'))
-  console.log('ok - partial-lock reclaimers and stale/fresh/third readers preserve scan exclusion and cache order')
+  console.log('ok - partial-lock reclaimers and stale/fresh/third readers preserve scan exclusion and store order')
 }

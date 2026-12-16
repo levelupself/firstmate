@@ -4,17 +4,16 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-task-usage)
+fm_test_postgres || { echo 'skip: postgres server binaries not found'; exit 0; }
 export FM_HOME="$TMP_ROOT/home"
 export CODEX_HOME="$TMP_ROOT/codex"
 export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude"
 mkdir -p "$FM_HOME/state" "$FM_HOME/data" "$CODEX_HOME/sessions" "$CLAUDE_CONFIG_DIR/projects/opaque" "$TMP_ROOT/pool"
 export FM_CODEBURN_BIN="$TMP_ROOT/codeburn"
 export FM_USAGE_FIXTURE="$TMP_ROOT/export.json"
-cat > "$FM_CODEBURN_BIN" <<'STUB'
-#!/usr/bin/env bash
+fm_fake_codeburn "$FM_CODEBURN_BIN" <<'STUB'
 cat "$FM_USAGE_FIXTURE"
 STUB
-chmod +x "$FM_CODEBURN_BIN"
 for task in a b; do
   fm_write_meta "$FM_HOME/state/$task.meta" "worktree=$TMP_ROOT/pool" 'harness=codex' 'spawned_at=2026-09-13T00:00:00Z' 'kind=ship'
 done

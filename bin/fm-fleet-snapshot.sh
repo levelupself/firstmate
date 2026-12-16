@@ -618,7 +618,7 @@ usage_cache_dir() { printf '%s/usage-cache' "$STATE"; }
 # Fires every live non-secondmate task's usage read in parallel, each bounded by a
 # short FM_FLEET_USAGE_TIMEOUT, so a fleet-snapshot's total wait stays bounded by
 # the slowest single call instead of the sum across the whole fleet. The reads
-# share one host-wide codeburn scan (bin/fm-codeburn-sessions.mjs), not one each.
+# share one host-wide codeburn usage store and ingest (bin/fm-codeburn-sessions.mjs).
 collect_usage_parallel() {  # <output-dir>
   local dir=$1 meta id kind
   for meta in "$STATE"/*.meta; do
