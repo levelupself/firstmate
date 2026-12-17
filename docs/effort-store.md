@@ -90,7 +90,7 @@ Every cross-task report row adds a `USAGE` column (`turns / calls / result tok e
 Every sanctioned PR merge also reads the PR's workflow-run ledger from GitHub, read-only, once the merge receipt, the backlog outcome, and the Linear write are recorded, and stores it as `data/pr-ci/<task>.json`.
 The ledger is the forge's own record of that landing: the PR, every workflow run on its head branch created before it closed, and each run's jobs across all attempts; nothing in it is reconstructed.
 Runs on the default branch after the merge belong to the branch, not to the PR, and are not counted.
-`bin/fm-effort-store.sh backfill-ci` pulls the same record once for every merged receipt under `data/pr-merges/` that has no ledger yet, which is the capture-forward rule's one allowance for forge facts the forge recorded at the time.
+`bin/fm-effort-store.sh backfill-ci` pulls the same record once for every task's merged first receipt under `data/pr-merges/` that has no ledger yet, which is the capture-forward rule's one allowance for forge facts the forge recorded at the time.
 An existing ledger is kept unless `--replace-existing` is passed, which replaces the receipt's own ledger and never a train member's, a receipt whose PR the forge can no longer serve is named and counted rather than invented, and `--limit` bounds one pass so a large backlog can be pulled in batches under the API rate limit.
 A merge whose forge read fails still lands; the merge reports that the ledger was not captured and the backfill recovers it.
 

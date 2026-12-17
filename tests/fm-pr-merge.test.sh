@@ -35,6 +35,8 @@
 #   (s) a concurrent mirror ref move makes the atomic update refuse
 #   (t) delayed PR and branch visibility confirm within a backed-off time budget
 #   (u) never-landing and slow evidence reads exhaust that budget without success
+#   (v) a task merges a second registered PR under its own receipt, keeping
+#       registration, wrong-base, green-only, and checked-head guards
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -832,6 +834,79 @@ test_records_pr_and_head_before_merging() {
   assert_grep 'pr=https://github.com/example/repo/pull/10' "$receipt" \
     "records-before-merge: reused task retained the prior delivery identity"
   pass "fm-pr-merge records pr= and pr_head= before invoking gh-axi pr merge"
+}
+
+run_pr_check() {
+  local case_dir=$1; shift
+  FM_HOME="$case_dir" \
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
+  PATH="$case_dir/nativebin:$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-pr-check.sh" "$@"
+}
+
+test_task_with_two_prs_merges_both() {
+  local case_dir rc first second
+  case_dir=$(make_case two-prs)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+  first="$case_dir/data/pr-merges/task-x1.receipt"
+  second="$case_dir/data/pr-merges/task-x1+example+repo+75.receipt"
+
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/72 \
+    > /dev/null 2> "$case_dir/first.stderr" \
+    || fail "two-prs: first PR merge failed: $(cat "$case_dir/first.stderr")"
+  rm -f "$case_dir/gh-axi.log.merged"
+
+  rc=0
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/75 \
+    > /dev/null 2> "$case_dir/unregistered.stderr" || rc=$?
+  expect_code 1 "$rc" "two-prs: an unregistered second PR must stay refused"
+  assert_grep 'merge provenance conflicts with this task and PR' "$case_dir/unregistered.stderr" \
+    "two-prs: unregistered second PR did not explain its refusal"
+
+  rc=0
+  FM_TEST_REGISTRATION_BASE=release run_pr_check "$case_dir" task-x1 https://github.com/example/repo/pull/75 \
+    > /dev/null 2> "$case_dir/wrong-base.stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "two-prs: a wrong-base second PR registered"
+  assert_grep 'pr=https://github.com/example/repo/pull/72' "$case_dir/state/task-x1.meta" \
+    "two-prs: wrong-base registration replaced the recorded PR"
+
+  run_pr_check "$case_dir" task-x1 https://github.com/example/repo/pull/75 \
+    > /dev/null 2> "$case_dir/register.stderr" \
+    || fail "two-prs: second PR registration failed: $(cat "$case_dir/register.stderr")"
+
+  rc=0
+  FM_TEST_CHECK_STATE=failing run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/75 \
+    > /dev/null 2> "$case_dir/red.stderr" || rc=$?
+  expect_code 1 "$rc" "two-prs: a red second PR must not merge"
+  assert_grep 'phase=prepared' "$second" \
+    "two-prs: red second PR did not keep its own prepared receipt"
+
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/75 \
+    > /dev/null 2> "$case_dir/second.stderr" \
+    || fail "two-prs: registered second PR merge failed: $(cat "$case_dir/second.stderr")"
+
+  [ "$(grep -c '^pr merge ' "$case_dir/gh-axi.log")" -eq 2 ] \
+    || fail "two-prs: expected exactly two forge merges: $(cat "$case_dir/gh-axi.log")"
+  grep -qxF 'pr merge 72 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+    || fail "two-prs: first PR was not merged"
+  grep -qxF 'pr merge 75 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+    || fail "two-prs: second PR was not merged"
+  grep -x 'pr merge 75 .*' "$case_dir/gh-native.log" | grep -q -- '--match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    || fail "two-prs: second PR merge was not bound to its checked head"
+  assert_grep 'pr=https://github.com/example/repo/pull/72' "$first" \
+    "two-prs: first receipt lost its PR"
+  assert_grep 'phase=merged' "$first" "two-prs: first receipt is not merged"
+  assert_grep 'pr=https://github.com/example/repo/pull/75' "$second" \
+    "two-prs: second receipt does not name its PR"
+  assert_grep 'phase=merged' "$second" "two-prs: second receipt is not merged"
+  assert_grep 'spawned_at=2026-08-29T10:00:00Z' "$second" \
+    "two-prs: second receipt is not bound to the task launch"
+  pass "fm-pr-merge merges a task's registered second PR under its own receipt"
 }
 
 test_existing_backlog_without_row_refuses_before_merge() {
@@ -1875,6 +1950,7 @@ test_origin_pushurl_cannot_redirect_mirror_update
 test_concurrent_mirror_move_refuses_atomically
 test_merge_refuses_failing_and_absent_checks
 test_records_pr_and_head_before_merging
+test_task_with_two_prs_merges_both
 test_existing_backlog_without_row_refuses_before_merge
 test_merge_failure_propagates_after_recording
 test_unconfirmed_merge_remains_prepared

@@ -22,6 +22,9 @@
 # A gh lookup error falls back to the content check; if that is also inconclusive,
 # teardown refuses rather than risk discarding unlanded work.
 # Uncommitted changes are never landed.
+# A task that recorded several PRs - its pr= plus each PR its launch's
+# bin/fm-pr-merge.sh receipts name - is landed only once the forge reports
+# every one merged; until then non-force cleanup refuses before any other proof.
 # Ordinary task safety is checked before stopping writers, again after they
 # stop and before deleting artifacts or branches, and before every return
 # attempt. A shutdown save or changed retry preserves the copy and records.
@@ -36,7 +39,7 @@
 # That evidence never overrides a failed current-worktree safety check.
 # A recorded PR with valid armed merge poll artifacts defers cleanup ahead of
 # either proof unless backlog-integrity verifies a merged landing receipt for
-# the same task launch and recorded PR. That receipt only lifts the poll
+# the same task launch and recorded PR, including a further-PR receipt. That receipt only lifts the poll
 # deferral; the independent current-worktree and copy-binding checks still apply.
 # Without qualifying proof, cleanup refuses; absence is never permission.
 # An In flight row with an armed poll does not authorize cleanup when the PR
@@ -1225,6 +1228,46 @@ current_head_in_merged_pr() {
   git -C "$WT" merge-base --is-ancestor "$current" "$head" 2>/dev/null
 }
 
+# Print the PR of each bin/fm-pr-merge.sh receipt bound to this task's current
+# launch: its first receipt and every further-PR receipt beside it. The launch
+# is the record's spawned_at=, else its launch receipt's.
+launch_merge_receipt_prs() {
+  local launch receipt
+  launch=$(fm_meta_get "$META" spawned_at)
+  [ -n "$launch" ] || launch=$(sed -n 's/^spawned_at=//p' "$STATE/$ID.launch-receipt" 2>/dev/null | tail -1)
+  [ -n "$launch" ] || return 0
+  for receipt in "$DATA/pr-merges/$ID.receipt" "$DATA/pr-merges/$ID+"*.receipt; do
+    [ -f "$receipt" ] && [ ! -L "$receipt" ] || continue
+    [ "$(sed -n 's/^task_id=//p' "$receipt" | tail -1)" = "$ID" ] || continue
+    [ "$(sed -n 's/^spawned_at=//p' "$receipt" | tail -1)" = "$launch" ] || continue
+    sed -n 's/^pr=//p' "$receipt" | tail -1
+  done
+}
+
+# A task that shipped several PRs has landed only when every PR it recorded -
+# its current pr= and each PR its launch's merge receipts name - is merged on
+# the forge. One recorded PR leaves every other proof exactly as it was.
+multi_pr_landed_gate() {
+  local prs url state unmerged=
+  [ "$FORCE" != --force ] || return 0
+  case "$KIND" in scout|secondmate) return 0 ;; esac
+  prs=$({ [ -z "$PR_URL" ] || printf '%s\n' "$PR_URL"; launch_merge_receipt_prs; } | awk 'NF && !seen[$0]++')
+  [ "$(printf '%s\n' "$prs" | grep -c .)" -gt 1 ] || return 0
+  while IFS= read -r url; do
+    state=$(gh pr view "$url" --json state -q .state 2>/dev/null) || state=unknown
+    case "$state" in
+      MERGED|merged) ;;
+      *) unmerged="$unmerged $url (${state:-unknown})" ;;
+    esac
+  done <<EOF
+$prs
+EOF
+  [ -n "$unmerged" ] || return 0
+  echo "REFUSED: task $ID recorded several PRs and not every one is merged:$unmerged" >&2
+  echo "Land each recorded PR before cleanup, or get the captain's explicit OK to discard, then --force." >&2
+  return 1
+}
+
 backlog_refresh_reminder() {
   local pr report_path show task_state row_status evidence pr_state
   local -a done_args
@@ -1242,7 +1285,7 @@ backlog_refresh_reminder() {
     if [ -n "$PR_URL" ] && fm_pr_poll_artifacts_valid "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh"; then
       evidence=$("$SCRIPT_DIR/fm-backlog-integrity.sh" landed-evidence "$ID" 2>/dev/null) || evidence=
       if [ "$evidence" != merged-pr ] \
-        || [ "$(sed -n 's/^pr=//p' "$DATA/pr-merges/$ID.receipt" 2>/dev/null)" != "$PR_URL" ]; then
+        || ! launch_merge_receipt_prs | grep -qxF "$PR_URL"; then
         PRESERVE_PR_POLL=1
         echo "error: task $ID has no backlog record and remains under its armed merge poll; cleanup deferred" >&2
         return 1
@@ -3171,6 +3214,7 @@ if [ "$TEARDOWN_COPY_RECORDS_ONLY" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--fo
   validate_worktree_teardown_safety_with_lock_recovery || exit 1
 fi
 
+multi_pr_landed_gate || exit 1
 PRESERVE_PR_POLL=0
 backlog_refresh_reminder || exit 1
 if [ "$TEARDOWN_COPY_RECORDS_ONLY" = 1 ] && [ "$PRESERVE_PR_POLL" = 1 ]; then

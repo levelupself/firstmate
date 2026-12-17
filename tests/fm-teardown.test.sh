@@ -300,6 +300,7 @@ case "\${1:-} \${2:-}" in
   "pr view")
     case " \$* " in
       *"state,headRefOid"*) printf '%s\t%s\n' 'MERGED' '$head' ; exit 0 ;;
+      *" state "*) printf '%s\n' 'MERGED' ; exit 0 ;;
       *"headRefOid"*) printf '%s\n' '$head' ; exit 0 ;;
     esac
     ;;
@@ -4442,6 +4443,86 @@ test_pruned_armed_merged_receipt_refuses_new_pushed_work() {
   pass "a merged receipt with an armed poll cannot discard subsequently pushed unlanded work"
 }
 
+# Task-x1 ships two PRs from one launch: PR 72 merged first under the task's
+# first receipt, then PR 75 was registered with its own armed poll. <row> is
+# `done` (the first merge closed the row) or `pruned` (retention removed it);
+# <pr75> is the forge state of the second PR. The gh mock answers every PR from
+# the case's pr-states table.
+setup_two_pr_task() {  # <case-dir> <row> <pr75>
+  local case_dir=$1 row=$2 pr75=$3 merge_commit
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/data/pr-merges"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$case_dir/data/backlog.md"
+  merge_commit=$(git -C "$case_dir/project" rev-parse origin/main)
+  printf '%s\n' \
+    "https://github.com/example/repo/pull/72 MERGED $merge_commit" \
+    "https://github.com/example/repo/pull/75 $pr75 $merge_commit" > "$case_dir/pr-states"
+  cat > "$case_dir/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" = 'pr view' ] || exit 0
+read -r _ state head < <(grep -F "$3 " "$(dirname "$0")/../pr-states") || exit 1
+case " $* " in
+  *"state,headRefOid"*) printf '%s\t%s\n' "$state" "$head" ;;
+  *" state "*) printf '%s\n' "$state" ;;
+  *headRefOid*) printf '%s\n' "$head" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$case_dir/fakebin/gh"
+  add_gh_axi_verifying_merge_receipt "$case_dir"
+  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
+    PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 https://github.com/example/repo/pull/75 >/dev/null \
+    || fail "could not register the second PR fixture"
+  printf '%s\n' 'schema=fm-task-launch.v1' 'task_id=task-x1' \
+    'spawned_at=2026-09-17T19:00:00Z' > "$case_dir/state/task-x1.launch-receipt"
+  printf '%s\n' 'schema=fm-pr-merge.v3' 'task_id=task-x1' \
+    'pr=https://github.com/example/repo/pull/72' 'repository=example/repo' \
+    'default_branch=main' "merge_commit=$merge_commit" \
+    'spawned_at=2026-09-17T19:00:00Z' 'phase=merged' 'authorization=live-meta' \
+    'prepared_epoch=1' 'merged_at=2026-09-18T02:00:00Z' \
+    > "$case_dir/data/pr-merges/task-x1.receipt"
+  if [ "$pr75" = MERGED ]; then
+    printf '%s\n' 'merged_at=2026-09-18T02:00:00Z' >> "$case_dir/state/task-x1.meta"
+    sed 's@/pull/72$@/pull/75@' "$case_dir/data/pr-merges/task-x1.receipt" \
+      > "$case_dir/data/pr-merges/task-x1+example+repo+75.receipt"
+  fi
+  add_compatible_tasks_axi "$case_dir"
+  [ "$row" = "done" ] || [ "$row" = pruned ] || fail "unknown two-PR row fixture: $row"
+}
+
+test_two_pr_task_lands_only_when_every_pr_merged() {
+  local case_dir rc artifact
+  case_dir=$(make_case two-pr-one-open)
+  setup_two_pr_task "$case_dir" "done" OPEN
+  rc=0
+  FM_FAKE_TASKS_SHOW_STATE="done" FM_FAKE_TASKS_LOG="$case_dir/tasks.log" run_teardown "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "two-pr-one-open: teardown must refuse while a recorded PR is open"
+  assert_grep 'https://github.com/example/repo/pull/75' "$case_dir/stderr" \
+    "two-pr-one-open: refusal did not name the open PR"
+  assert_no_grep '^done task-x1' "$case_dir/tasks.log" \
+    "two-pr-one-open: teardown recorded a completed outcome with a PR still open"
+  for artifact in meta check.sh pr-poll pr-poll-registration; do
+    assert_present "$case_dir/state/task-x1.$artifact" "two-pr-one-open: refusal removed $artifact"
+  done
+  assert_present "$case_dir/wt/.git" "two-pr-one-open: refusal removed the copy"
+  pass "teardown refuses a two-PR task while one of its PRs is still open"
+
+  case_dir=$(make_case two-pr-both-merged)
+  setup_two_pr_task "$case_dir" pruned MERGED
+  rc=0
+  FM_FAKE_TASKS_SHOW_MISSING=1 run_teardown "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "two-pr-both-merged: teardown should pass once every PR merged: $(cat "$case_dir/stderr")"
+  for artifact in meta launch-receipt check.sh pr-poll pr-poll-registration; do
+    assert_absent "$case_dir/state/task-x1.$artifact" "two-pr-both-merged: left $artifact stranded"
+  done
+  assert_present "$case_dir/data/pr-merges/task-x1.receipt" "two-pr-both-merged: removed the first receipt"
+  assert_present "$case_dir/data/pr-merges/task-x1+example+repo+75.receipt" \
+    "two-pr-both-merged: removed the second receipt"
+  pass "teardown retires a two-PR task once both of its PRs merged"
+}
+
 test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement() {
   local pr_state=${1:-closed} case_dir rc=0 head_before meta_before artifact
   case_dir=$(make_case "$pr_state-pr-reheld-copy")
@@ -5331,6 +5412,11 @@ if [ "${1:-}" = --herdr-marker ]; then
   exit 0
 fi
 
+if [ "${1:-}" = --multi-pr ]; then
+  test_two_pr_task_lands_only_when_every_pr_merged
+  exit 0
+fi
+
 test_build_output_pruning
 test_footprint_gate_refuses_over_budget_copy
 test_footprint_gate_retires_under_budget_copy
@@ -5357,6 +5443,7 @@ test_teardown_without_backlog_reports_and_proceeds
 test_teardown_refuses_when_backlog_row_is_missing
 test_pruned_backlog_record_with_landed_work_is_torn_down
 test_pruned_armed_merged_receipt_retires_task
+test_two_pr_task_lands_only_when_every_pr_merged
 test_pruned_armed_poll_rejects_unbound_merge_receipts
 test_pruned_armed_merged_receipt_refuses_new_pushed_work
 test_unresolved_pr_with_reheld_copy_refuses_incomplete_retirement closed

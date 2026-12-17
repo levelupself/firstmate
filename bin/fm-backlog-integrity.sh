@@ -24,7 +24,8 @@
 # landed-evidence prints the durable evidence kind (`merged-pr`,
 # `local-landing`, or `scout-report`) for <id>'s recorded delivery, and fails when
 # no such evidence exists. Landing receipts are identity-bound to the task's
-# launch receipt and re-verified against the forge or the local default branch;
+# launch receipt and re-verified against the forge or the local default branch,
+# and a merged-PR verdict also requires every further-PR receipt of that launch;
 # scout evidence requires a nonempty report and a latest terminal status of done.
 # This query survives completed-history retention but does not inspect current
 # worktree content. bin/fm-teardown.sh's header owns when it may authorize cleanup.
@@ -298,6 +299,17 @@ valid_local_receipt() {
   valid_timestamp "$(receipt_value "$receipt" event_at)"
 }
 
+# Every further-PR receipt bin/fm-pr-merge.sh wrote beside <id>'s first receipt
+# for the same launch must itself be a valid merged receipt.
+further_pr_receipts_valid() {
+  local id=$1 launch=$2 receipt
+  for receipt in "$DATA/pr-merges/$id+"*.receipt; do
+    [ -e "$receipt" ] || [ -L "$receipt" ] || continue
+    [ "$(receipt_value "$receipt" spawned_at)" = "$launch" ] || continue
+    valid_pr_receipt "$receipt" "$id" || return 1
+  done
+}
+
 # Durable delivery evidence (see header), independent of any backlog row. Takes
 # the task kind rather than a row so it answers for a task whose record is gone.
 landed_work_evidence() {
@@ -310,7 +322,7 @@ landed_work_evidence() {
     return 0
   fi
   receipt="$DATA/pr-merges/$id.receipt"
-  if valid_pr_receipt "$receipt" "$id"; then
+  if valid_pr_receipt "$receipt" "$id" && further_pr_receipts_valid "$id" "$(receipt_value "$receipt" spawned_at)"; then
     LANDED_EVIDENCE=merged-pr
     return 0
   fi

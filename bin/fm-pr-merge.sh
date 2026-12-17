@@ -26,7 +26,12 @@
 # spawned_at requirement exactly as before, and a Done-history receipt is never
 # rotated into history because it has no launch to rotate by.
 # Every accepted request writes a prepared data/pr-merges/<task-id>.receipt
-# before the forge mutation. A successful merge advances it to merged only
+# before the forge mutation. A task may ship several PRs from one launch: once
+# that first receipt is merged, a different PR is accepted only when the live
+# metadata already registers it through bin/fm-pr-check.sh and every other
+# further PR of the launch is merged. It then gets its own receipt,
+# data/pr-merges/<task-id>+<owner>+<repo>+<number>.receipt, under the same
+# contract; any other different PR still refuses as a provenance conflict. A successful merge advances it to merged only
 # after the forge reports the merge commit on its current default branch;
 # post-mutation confirmation has a 120-second retry budget, including API read
 # time, with exponential sleeps from 1 second capped at 10 seconds and clipped
@@ -147,6 +152,9 @@ MERGE_LOCK="$STATE/.pr-merge-$ID.lock"
 MERGE_LOCK_HELD=0
 CURRENT_SPAWNED_AT=$(sed -n 's/^spawned_at=//p' "$META" 2>/dev/null | tail -1)
 PROJECT=$(sed -n 's/^project=//p' "$META" 2>/dev/null | tail -1)
+# '+' never occurs in a task id, owner, or repository, so this name is unique
+# per task and PR and never collides with another task's first receipt.
+ADDITIONAL_RECEIPT="$PROVENANCE_DIR/$ID+$PR_OWNER+$PR_REPO+$PR_NUMBER.receipt"
 
 merge_lock_cleanup() {
   if [ "$MERGE_LOCK_HELD" = 1 ]; then
@@ -331,6 +339,31 @@ registry_project_for_pr() {
   printf '%s\n' "$match"
 }
 
+# Whether this request is a further PR of a launch whose earlier PRs all merged:
+# the first receipt is merged for another PR of this same launch, the live
+# metadata already registers this PR, and no other further PR is in flight.
+additional_pr_request() {
+  local receipt
+  [ -f "$PROVENANCE_RECEIPT" ] && [ ! -L "$PROVENANCE_RECEIPT" ] || return 1
+  [ -f "$META" ] && [ ! -L "$META" ] || return 1
+  [ -n "$CURRENT_SPAWNED_AT" ] || return 1
+  [ "$(sed -n 's/^pr=//p' "$META" | tail -1)" = "$URL" ] || return 1
+  [ "$(receipt_value task_id)" = "$ID" ] || return 1
+  [ "$(receipt_value pr)" != "$URL" ] || return 1
+  [ "$(receipt_value spawned_at)" = "$CURRENT_SPAWNED_AT" ] || return 1
+  [ "$(receipt_value phase)" = merged ] || return 1
+  for receipt in "$PROVENANCE_DIR/$ID+"*.receipt; do
+    [ -e "$receipt" ] || [ -L "$receipt" ] || continue
+    [ "$receipt" != "$ADDITIONAL_RECEIPT" ] || continue
+    [ "$(sed -n 's/^spawned_at=//p' "$receipt" 2>/dev/null | tail -1)" = "$CURRENT_SPAWNED_AT" ] || continue
+    [ "$(sed -n 's/^phase=//p' "$receipt" 2>/dev/null | tail -1)" = merged ] || return 1
+  done
+}
+
+if [ -e "$ADDITIONAL_RECEIPT" ] || [ -L "$ADDITIONAL_RECEIPT" ] || additional_pr_request; then
+  PROVENANCE_RECEIPT=$ADDITIONAL_RECEIPT
+fi
+
 AUTHORIZATION=
 if [ -e "$PROVENANCE_RECEIPT" ] || [ -L "$PROVENANCE_RECEIPT" ]; then
   if ! receipt_matches_request \
@@ -345,7 +378,7 @@ if [ -e "$PROVENANCE_RECEIPT" ] || [ -L "$PROVENANCE_RECEIPT" ]; then
       || { echo "error: merge provenance history is unavailable" >&2; exit 1; }
     mkdir -p "$HISTORY_DIR"
     OLD_SPAWNED_AT=$(receipt_value spawned_at)
-    HISTORY_RECEIPT="$HISTORY_DIR/$ID.${OLD_SPAWNED_AT//:/-}.receipt"
+    HISTORY_RECEIPT="$HISTORY_DIR/$(basename "$PROVENANCE_RECEIPT" .receipt).${OLD_SPAWNED_AT//:/-}.receipt"
     [ ! -e "$HISTORY_RECEIPT" ] || { echo "error: merge provenance history conflicts" >&2; exit 1; }
     mv "$PROVENANCE_RECEIPT" "$HISTORY_RECEIPT"
   fi
@@ -353,6 +386,9 @@ fi
 if [ -e "$PROVENANCE_RECEIPT" ] || [ -L "$PROVENANCE_RECEIPT" ]; then
   receipt_matches_request || {
     echo "error: merge provenance conflicts with this task and PR" >&2
+    if [ "$(receipt_value phase)" = merged ] && [ "$(receipt_value pr)" != "$URL" ]; then
+      echo "hint: register a further PR of this task with bin/fm-pr-check.sh before merging it" >&2
+    fi
     exit 1
   }
   CURRENT_SPAWNED_AT=$(receipt_value spawned_at)
