@@ -75,6 +75,18 @@
 # go silent. An unhandled result stays eligible for bounded re-announcement on
 # every reconcile in both modes, exactly as before.
 #
+# Restarting is adapter-owned through one more seam of the same kind. A source
+# whose result is not terminal would otherwise sit with no listener until the
+# watcher's next reconcile, so after publishing, retiring, and applying a
+# non-terminal result `start` calls
+# `bin/fm-procevent-<adapter>.sh restart <result-file>`, and on exit 0 alone it
+# renews its own claim under one source-lock hold and runs the source again in
+# the same process. Ownership never lapses between the two runs, so reconcile
+# can never start a second runner beside it; a registration retired or replaced
+# meanwhile, or a claim this runner no longer holds, ends the runner instead. A
+# missing command, an error, or any other exit keeps the old behavior: the
+# runner exits and reconcile restarts the source on its ordinary cycle.
+#
 # Ownership is machine-wide per canonical source, because separate Firstmate
 # homes can share one underlying source store. A live owner is never displaced;
 # only a claim whose whole generation is gone is reclaimed. A runner leads its
@@ -103,7 +115,7 @@ REG=$(fm_procevent_registry_dir "$STATE")
 MAX_OUTPUT_BYTES=${FM_PROCEVENT_MAX_OUTPUT_BYTES:-1048576}
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,87p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,99p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
 adapter_script() { printf '%s/bin/fm-procevent-%s.sh\n' "$FM_ROOT" "$1"; }
 
@@ -128,6 +140,17 @@ adapter_self_announcing() {  # <adapter>
   script=$(adapter_script "$1")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
   "$script" self-announcing >/dev/null 2>&1
+}
+
+# Ask the adapter whether the runner should start the source again at once
+# after this captured, non-terminal result (see the immediate-restart note in the
+# header). Exit 0 is the only restart verdict; everything else - including a
+# missing adapter command - leaves the restart to reconcile's ordinary cycle.
+adapter_result_restarts() {  # <adapter> <result-file>
+  local script
+  script=$(adapter_script "$1")
+  [ -f "$script" ] && [ ! -L "$script" ] || return 1
+  "$script" restart "$2" >/dev/null 2>&1
 }
 
 source_file()  { printf '%s/%s.source\n' "$REG" "$1"; }
@@ -272,7 +295,7 @@ cmd_start_public() {
 }
 
 cmd_start() {
-  local id=${1-} adapter out rc claimed bound_rc published_capture=0 self_announcing=0
+  local id=${1-} adapter out rc claimed bound_rc published_capture self_announcing terminal
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   require_runner_group
   fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
@@ -321,108 +344,171 @@ cmd_start() {
     fm_procevent_source_lock_release "$CLAIM_ID" 2>/dev/null || true
   }
   trap release_start_claim EXIT
-  printf '%s\n' "$$" > "$(runner_file "$id")" 2>/dev/null || true
-  chmod 0600 "$(runner_file "$id")" 2>/dev/null || true
-
   case "$MAX_OUTPUT_BYTES" in ''|*[!0-9]*) die "FM_PROCEVENT_MAX_OUTPUT_BYTES must be a nonnegative integer" ;; esac
-  out=$(staging_file "$id" "$CLAIM_TOKEN")
-  [ ! -e "$out" ] && [ ! -L "$out" ] || die "cannot safely stage output"
-  (umask 077; : > "$out") || die "cannot stage output"
-  STAGED_OUTPUT=$out
-  "${ARGV[@]}" 2>/dev/null | perl -e '
-    use strict;
-    use warnings;
-    my $limit = shift;
-    my ($written, $truncated) = (0, 0);
-    while (1) {
-      my $count = sysread(STDIN, my $buffer, 65536);
-      exit 2 unless defined $count;
-      last if $count == 0;
-      my $take = $written < $limit ? $limit - $written : 0;
-      $take = $count if $take > $count;
-      if ($take > 0) {
-        my $offset = 0;
-        while ($offset < $take) {
-          my $count_written = syswrite(STDOUT, $buffer, $take - $offset, $offset);
-          exit 2 unless defined $count_written;
-          $offset += $count_written;
+
+  # One iteration per captured result. An iteration ends the runner unless the
+  # adapter asks for an immediate restart of a non-terminal result (header note),
+  # in which case the claim is renewed in place and the next iteration runs.
+  while :; do
+    terminal=0 published_capture=0 self_announcing=0
+    printf '%s\n' "$$" > "$(runner_file "$id")" 2>/dev/null || true
+    chmod 0600 "$(runner_file "$id")" 2>/dev/null || true
+
+    out=$(staging_file "$id" "$CLAIM_TOKEN")
+    [ ! -e "$out" ] && [ ! -L "$out" ] || die "cannot safely stage output"
+    (umask 077; : > "$out") || die "cannot stage output"
+    STAGED_OUTPUT=$out
+    "${ARGV[@]}" 2>/dev/null | perl -e '
+      use strict;
+      use warnings;
+      my $limit = shift;
+      my ($written, $truncated) = (0, 0);
+      while (1) {
+        my $count = sysread(STDIN, my $buffer, 65536);
+        exit 2 unless defined $count;
+        last if $count == 0;
+        my $take = $written < $limit ? $limit - $written : 0;
+        $take = $count if $take > $count;
+        if ($take > 0) {
+          my $offset = 0;
+          while ($offset < $take) {
+            my $count_written = syswrite(STDOUT, $buffer, $take - $offset, $offset);
+            exit 2 unless defined $count_written;
+            $offset += $count_written;
+          }
+          $written += $take;
         }
-        $written += $take;
+        $truncated = 1 if $take < $count;
       }
-      $truncated = 1 if $take < $count;
-    }
-    exit($truncated ? 3 : 0);
-  ' "$MAX_OUTPUT_BYTES" > "$out"
-  local pipe_status=("${PIPESTATUS[@]}") truncated=0
-  rc=${pipe_status[0]}
-  bound_rc=${pipe_status[1]}
-  case "$bound_rc" in
-    0) ;;
-    3) truncated=1 ;;
-    *) die "cannot bound source output" ;;
-  esac
+      exit($truncated ? 3 : 0);
+    ' "$MAX_OUTPUT_BYTES" > "$out"
+    local pipe_status=("${PIPESTATUS[@]}") truncated=0
+    rc=${pipe_status[0]}
+    bound_rc=${pipe_status[1]}
+    case "$bound_rc" in
+      0) ;;
+      3) truncated=1 ;;
+      *) die "cannot bound source output" ;;
+    esac
 
-  if [ "$rc" -ne 0 ] && [ ! -s "$out" ]; then
-    # No usable result. Leave the registration armed; the adapter decides
-    # whether a nonzero exit is terminal when it handles the next result.
-    rm -f -- "$out" "$(runner_file "$id")"
-    printf 'no-result: %s (exit %s)\n' "$id" "$rc"
-    exit 0
-  fi
-
-  local durable
-  durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out") || { rm -f -- "$out"; die "cannot durably capture the result"; }
-  rm -f -- "$out"
-  STAGED_OUTPUT=
-  [ "$truncated" -eq 1 ] && printf 'truncated: %s at %s bytes\n' "$id" "$MAX_OUTPUT_BYTES" >&2
-
-  # A self-announcing adapter's autohandle announces through its own durable
-  # downstream channel, so publication waits until after application and covers
-  # only what remains unhandled; every other adapter keeps the strict
-  # publish-before-apply order (announcement-ownership note in the header).
-  if adapter_self_announcing "$adapter"; then
-    self_announcing=1
-  else
-    if publish_result "$durable"; then
-      published_capture=1
+    if [ "$rc" -ne 0 ] && [ ! -s "$out" ]; then
+      # No usable result. Leave the registration armed; the adapter decides
+      # whether a nonzero exit is terminal when it handles the next result.
+      rm -f -- "$out" "$(runner_file "$id")"
+      printf 'no-result: %s (exit %s)\n' "$id" "$rc"
+      exit 0
     fi
-    publish_pending "$durable" >/dev/null
-  fi
-  rm -f -- "$(runner_file "$id")"
-  # The result is already durable, so retiring an ended source here cannot cost
-  # its captured output; if publication failed, later reconciliation can still
-  # announce that inbox result without a registration. Leaving the source armed
-  # would instead let every reconcile restart a source that only returns empty
-  # ended results.
-  if adapter_result_is_terminal "$adapter" "$durable"; then
-    if retire_owned_terminal_source "$id"; then
-      printf 'retired: %s (adapter classified the captured result terminal)\n' "$id"
+
+    local durable
+    durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out") || { rm -f -- "$out"; die "cannot durably capture the result"; }
+    rm -f -- "$out"
+    STAGED_OUTPUT=
+    [ "$truncated" -eq 1 ] && printf 'truncated: %s at %s bytes\n' "$id" "$MAX_OUTPUT_BYTES" >&2
+
+    # A self-announcing adapter's autohandle announces through its own durable
+    # downstream channel, so publication waits until after application and covers
+    # only what remains unhandled; every other adapter keeps the strict
+    # publish-before-apply order (announcement-ownership note in the header).
+    if adapter_self_announcing "$adapter"; then
+      self_announcing=1
     else
-      printf 'cannot retire terminal source; it remains registered: %s\n' "$id" >&2
+      if publish_result "$durable"; then
+        published_capture=1
+      fi
+      publish_pending "$durable" >/dev/null
     fi
-  fi
-  # Strictly after the terminal retirement above: a handling adapter re-arms its
-  # own next source, and retiring afterwards would drop that fresh registration
-  # and leave the source silently dead.
-  if [ "$self_announcing" -eq 1 ]; then
-    if adapter_autohandle "$adapter" "$id" "$durable"; then
+    rm -f -- "$(runner_file "$id")"
+    # The result is already durable, so retiring an ended source here cannot cost
+    # its captured output; if publication failed, later reconciliation can still
+    # announce that inbox result without a registration. Leaving the source armed
+    # would instead let every reconcile restart a source that only returns empty
+    # ended results.
+    if adapter_result_is_terminal "$adapter" "$durable"; then
+      terminal=1
+      if retire_owned_terminal_source "$id"; then
+        printf 'retired: %s (adapter classified the captured result terminal)\n' "$id"
+      else
+        printf 'cannot retire terminal source; it remains registered: %s\n' "$id" >&2
+      fi
+    fi
+    # Strictly after the terminal retirement above: a handling adapter re-arms its
+    # own next source, and retiring afterwards would drop that fresh registration
+    # and leave the source silently dead.
+    if [ "$self_announcing" -eq 1 ]; then
+      if adapter_autohandle "$adapter" "$id" "$durable"; then
+        printf 'autohandled: %s\n' "$id"
+      else
+        printf 'not-autohandled: %s (left for the handler; still unacknowledged)\n' "$id" >&2
+      fi
+      # publish_result's own handled guard keeps a fully autohandled capture
+      # quiet here; anything the adapter left unhandled is announced exactly as
+      # before, and a crash above leaves it to reconcile's re-announcement.
+      if publish_result "$durable"; then
+        published_capture=1
+      fi
+      publish_pending "$durable" >/dev/null
+    elif [ "$published_capture" -eq 1 ] && adapter_autohandle "$adapter" "$id" "$durable"; then
       printf 'autohandled: %s\n' "$id"
     else
       printf 'not-autohandled: %s (left for the handler; still unacknowledged)\n' "$id" >&2
     fi
-    # publish_result's own handled guard keeps a fully autohandled capture
-    # quiet here; anything the adapter left unhandled is announced exactly as
-    # before, and a crash above leaves it to reconcile's re-announcement.
-    if publish_result "$durable"; then
-      published_capture=1
-    fi
-    publish_pending "$durable" >/dev/null
-  elif [ "$published_capture" -eq 1 ] && adapter_autohandle "$adapter" "$id" "$durable"; then
-    printf 'autohandled: %s\n' "$id"
-  else
-    printf 'not-autohandled: %s (left for the handler; still unacknowledged)\n' "$id" >&2
+    printf 'captured: %s\n' "$durable"
+
+    # Strictly after publication, terminal retirement, and application, so an
+    # immediate restart never precedes the announcement of the result it follows
+    # and never resurrects a source that just ended.
+    [ "$terminal" -eq 0 ] || break
+    adapter_result_restarts "$adapter" "$durable" || break
+    case "${FM_PROCEVENT_TEST_DELAY_BEFORE_RESTART:-0}" in
+      0|''|*[!0-9]*) ;;
+      *) sleep "$FM_PROCEVENT_TEST_DELAY_BEFORE_RESTART" ;;
+    esac
+    renew_start_claim "$id" || break
+    printf 'restarted: %s\n' "$id"
+  done
+}
+
+# Replace this runner's own claim generation with a fresh one bound to the
+# source's current registration, under ONE source-lock hold, so an immediate
+# restart never leaves a moment where the source reads as unowned (and
+# reconcile could start a second runner) or where an old generation outlives
+# its registration. Refuses - ending the runner and leaving any restart to
+# reconcile - when the registration is gone, the claim is no longer this
+# runner's, or the registration cannot be read. A source retired meanwhile is
+# therefore never restarted, and a replaced registration restarts on its
+# current argv rather than a stale copy.
+renew_start_claim() {  # <source-id>
+  local id=$1 registration status=0 fresh_adapter
+  registration=$(source_file "$id")
+  fm_procevent_source_lock_acquire "$id" || return 1
+  if [ ! -f "$registration" ] || [ -L "$registration" ] \
+    || ! fm_procevent_claim_load_locked "$id" 2>/dev/null \
+    || [ "$FM_PROCEVENT_CLAIM_HOME" != "$CLAIM_HOME" ] \
+    || [ "$FM_PROCEVENT_CLAIM_PID" != "$CLAIM_PID" ] \
+    || [ "$FM_PROCEVENT_CLAIM_TOKEN" != "$CLAIM_TOKEN" ] \
+    || [ "$FM_PROCEVENT_CLAIM_TERMINAL" != active ] \
+    || ! fresh_adapter=$(read_adapter "$id") \
+    || ! fm_procevent_adapter_valid "$fresh_adapter" \
+    || ! read_argv "$id"; then
+    fm_procevent_source_lock_release "$id"
+    return 1
   fi
-  printf 'captured: %s\n' "$durable"
+  if ! fm_procevent_claim_release_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN"; then
+    fm_procevent_source_lock_release "$id"
+    return 1
+  fi
+  fm_procevent_claim_acquire_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$registration" || status=1
+  if [ "$status" -eq 0 ]; then
+    CLAIM_TOKEN=$FM_PROCEVENT_CLAIM_TOKEN
+    CLAIM_REG_IDENTITY=$FM_PROCEVENT_CLAIM_REG_IDENTITY
+    adapter=$fresh_adapter
+  else
+    # The old generation is already released, so the EXIT trap must not try to
+    # release a generation this runner never acquired.
+    CLAIM_TOKEN=
+  fi
+  fm_procevent_source_lock_release "$id"
+  return "$status"
 }
 
 # Retire a source this runner owns because its adapter classified the captured

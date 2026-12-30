@@ -35,6 +35,7 @@ When several actionable decisions benefit from a Lavish board, generate it with 
 3. For each choice, choose a stable key and use the script's `hold` command with a concise title, reason, and repository.
 4. Run the script's `complete` command with the full unresolved-key inventory for that review pass.
 5. Relay the choices to the captain as decisions from Bearings' Captain's Call section under `AGENTS.md` section 9; use `bin/fm-decision-surface.mjs` when a structured Lavish board is warranted, and do not use the word hold in captain chat.
+   Answer every message the captain sends from that board on the board itself, as [`../process-event-sources/SKILL.md`](../process-event-sources/SKILL.md) directs.
 6. If the captain authorizes dependent work, record it with normal tasks-axi commands and block it by the hold identity.
 7. Put the captain's exact durable decision in a file and close the hold with the script's `resolve` command and every routed task, its `decline` command when the answer routes no work, or its `repair` command when the hold was already closed outside the script.
 8. Confirm Bearings no longer shows the closed hold and that any routed work remains in structured backlog state.

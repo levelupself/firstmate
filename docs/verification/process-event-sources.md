@@ -139,12 +139,49 @@ Both direct `start` and `reconcile` use a Perl launcher that forks the runner, c
 The private path verifies that the runner PID is also its process-group id before it records a claim, so neither entry point can inherit and claim the caller's process group.
 Without this launcher, reconcile would silently fail to start a runner on macOS and direct start could make retirement signal unrelated caller-group processes.
 
+## Lavish board replies and immediate re-arm
+
+Verified on 2026-12-30 on Linux (6.18.33.2-microsoft-standard-WSL2) with `lavish-axi` 0.1.52 installed.
+In that build `lavish-axi poll <html> --agent-reply "<text>"` sends one `POST /api/<session-key>/agent-reply` with body `{"text": ...}` and only then polls, and the session key is the first 16 hex digits of the SHA-256 of the artifact's real path, which is also the Lavish source id's suffix.
+The adapter's `reply` sends that request alone and never polls.
+The board's own event stream, `GET /events/<session-key>`, opens with a `chat-sync` event carrying the Conversation panel and an `agent-presence` event that reads `listening` while a poll is open, so it is the captain-visible evidence for both guarantees.
+
+`tests/fm-procevent-lavish.test.sh` pins the behavior with a stand-in poll that records every invocation and any overlapping listener, and a stand-in server that records every reply received:
+
+| Guarantee | Regression evidence |
+| --- | --- |
+| immediate re-arm | captured non-final feedback starts the next listener with no reconcile, one capture and one owner per message |
+| terminal retirement | an `ended` result after a re-armed listener still retires the source and nothing polls it again |
+| crash between capture and restart | `FM_PROCEVENT_TEST_DELAY_BEFORE_RESTART` holds a runner in that window, the suite kills that runner's group, and one reconcile restores exactly one listener with no duplicated capture |
+| reply exactly once | a reply to a live board is received once, repeated and concurrent duplicates send nothing more, no poll is started, and the listener stays the only one |
+| queued reply | a reply made while no server answers survives listener retirement and is delivered once, in recorded order, by the next listener, and never again after a restart |
+| uncertain reply | a send with no confirmed outcome is reported and never re-sent |
+| unknown session | a refused reply stays queued and is delivered once the session exists |
+
+The live acceptance check runs the installed build on a private port and state directory against a throwaway artifact, injects a message exactly as the board's browser client does (`POST /api/<session-key>/prompts` with a same-origin header), and ends the session and stops only its own server:
+
+```sh
+$ FM_LAVISH_LIVE_E2E=1 tests/fm-procevent-lavish-live-e2e.test.sh
+# lavish-axi 0.1.52 at /home/fungiman/.npm-global/bin/lavish-axi
+ok - opened a throwaway board on a private Lavish server (port 33515)
+ok - the registered listener is live and the board shows it listening
+ok - the captain message was captured as feedback (sequence 1)
+ok - the board is listened to again immediately, with no reconcile
+ok - the reply appears in the board's Conversation panel exactly once, and a repeat sends nothing
+ok - exactly one live listener remains after the reply
+ok - retired the listener and ended the throwaway session
+```
+
+The port is chosen fresh on every run.
+Rerun this check after every `lavish-axi` upgrade, because the reply request and the event stream are the installed build's own surfaces.
+
 ## Scope
 
 The runner is domain-neutral and creates no endpoint, task metadata, or backlog item, so the supported primary harnesses and runtime backends are unaffected except through the existing `check` and status-signal wake paths they already consume.
 Adapters extend the runner through `bin/fm-procevent-<adapter>.sh`; the `when` adapter also uses the runner library's locked registration publisher so its private trust state and source registration are serialized under one source boundary.
 An adapter's `terminal` command is optional and defaults to keeping the source armed.
 Its `autohandle` command is optional in the same way and defaults to leaving the captured result unacknowledged, so it keeps being announced to a handler exactly as before.
+Its `restart` command is optional too and defaults to leaving any restart to reconcile's ordinary cycle.
 The optional `self-announcing` declaration changes ordering only for an adapter with its own durable downstream announcement; the operating contract in `docs/configuration.md` owns that boundary.
 
 Proactive delivery is inside that same boundary.

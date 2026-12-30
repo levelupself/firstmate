@@ -609,7 +609,8 @@ See [verification/public-followup.md](verification/public-followup.md) for the c
 ## Process-to-event sources (state/procevent)
 
 A long-polling external process is registered as a *source* through its adapter, whose header and `--help` own the commands and flags.
-`bin/fm-procevent.sh` owns the generic contract; `bin/fm-procevent-lavish.sh` is the first adapter and wraps only the currently published `lavish-axi poll` interface.
+`bin/fm-procevent.sh` owns the generic contract; `bin/fm-procevent-lavish.sh` is the first adapter and wraps only the currently published `lavish-axi poll` interface, plus the one agent-reply request that the published `poll --agent-reply` sends.
+Its `reply` command shows a handler's answer in the board's Conversation panel without a second poll, so it can never race the registered listener: each reply is recorded durably first, serialized per board, delivered once, queued for the board's next listener when no Lavish server answers, and never re-sent once its outcome is delivered or unknowable, with the adapter's header owning those states and `FM_LAVISH_REPLY_TIMEOUT`.
 That adapter, and only that adapter, retries the one exact transient response a cut-short listener returns while its marks remain available (`error: Lavish Editor poll response was interrupted` with `code: SERVER_ERROR`), up to 12 times at 5 second intervals, so an internal retry never reaches the runner as a captured result.
 Real feedback, ended and missing sessions, any other `SERVER_ERROR`, and that same interruption still standing once the bound is spent are all captured and announced normally; `FM_LAVISH_POLL_RETRY_DELAY` is a bounded 0 to 60 second test override for the interval only, and the runner itself stays adapter-agnostic.
 An already-armed Lavish source keeps its registered listener command until it is retired and armed again, so re-arm a live board once to adopt this retry policy.
@@ -635,6 +636,12 @@ Whether a captured result ends its source is adapter knowledge, never the runner
 After capture - and after initial `check` publication for the default ordering - the runner calls `bin/fm-procevent-<adapter>.sh terminal <result-file>` and retires the registration on exit 0 alone, dropping only the exact registration generation captured by its claim and releasing that claim only after removal succeeds under one source boundary; a missing command, an error, or any other exit keeps the source armed, so an adapter with no notion of ending needs no change.
 A failed terminal removal stays durably terminal and is completed by ordinary reconciliation without restarting its poll, while a concurrently replaced registration survives and becomes independently runnable after the old claim releases.
 A source that has ended therefore captures at most one terminal result, is never restarted, and leaves no recurring poll work, while explicit `retire` stays the supported and idempotent path afterwards.
+
+Restarting a non-terminal source is adapter knowledge as well.
+After publication, terminal retirement, and automatic application, the runner calls `bin/fm-procevent-<adapter>.sh restart <result-file>` and on exit 0 alone runs the source again in the same process, after replacing its own claim generation with a fresh one bound to the current registration under one source boundary.
+Ownership therefore never lapses between the two runs, so reconcile cannot start a second runner beside it, while a registration retired meanwhile ends the runner and a replaced one restarts on its current argv.
+A missing command, an error, or any other exit leaves the restart to reconcile's ordinary cycle, which also bounds how fast an erroring source can repeat, and a runner that dies between capture and restart leaves a stale claim that reconcile replaces with exactly one runner.
+The Lavish adapter restarts at once only after real non-final feedback, so a board is listened to again as soon as each message is captured.
 For Lavish that verdict covers an ended session, a missing session, and the final feedback of a `Send & End` review, which the published poll marks with `session_ended` before it returns only empty ended sessions.
 
 Applying a captured result is adapter knowledge too, and some results carry no judgement at all: they must simply be applied idempotently to this home's own durable state.
