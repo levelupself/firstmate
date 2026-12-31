@@ -44,9 +44,11 @@ See the [no-mistakes quick start](https://kunchenguid.github.io/no-mistakes/star
   A local `config/backlog-backend=manual` opt-out forces firstmate's routine backlog updates to hand-editing and stays gitignored; validated secondmate handoffs still delegate through `tasks-axi mv`.
   A local `config/backend` file explicitly overrides runtime auto-detection for new task endpoints and stays gitignored; spawn-supported values are `tmux` plus experimental `herdr`, `zellij`, `orca`, and `cmux`, while `codex-app` is documented only in `docs/codex-app-backend.md`.
   It does not make `data/` tracked.
-- Helper scripts in `bin/` are plain bash.
-  Each starts with a usage header comment; keep it accurate when you change behavior.
-  Test scripts and helpers in `tests/` are plain bash too.
+- Orchestration helpers in `bin/` and `bin/backends/` are mostly Bash, alongside Node ES modules (`*.mjs`) and Python 3 helpers (`*.py`) that Bash entry points call.
+  Primary-harness integrations live outside `bin/`: TypeScript Pi extensions in `.pi/extensions/` and JavaScript OpenCode plugins in `.opencode/plugins/`.
+  Each `bin/` helper starts with a usage header comment; keep it accurate when you change behavior.
+  Behavior tests are Bash `tests/<subject>.test.sh` scripts for every language: they drive Node modules, Python helpers, and harness integrations through their executable or module interfaces, with shared Bash helpers such as `tests/lib.sh` plus the Node helper `tests/fm-codeburn-sessions-races.mjs`.
+  `tests/fm-pi-primary-types.test.sh` typechecks the Pi extensions, `tests/fm-calm-pi-extension.test.sh` and `tests/fm-operational-input.test.sh` exercise the extension and plugin modules, and `tests/fm-backend-herdr-eventwait.test.py` is a standalone Python unittest run directly with `python3`.
   `bin/fm-lint.sh` must pass: it is the single owner of the lint definition (the shellcheck file set, config, and pinned shellcheck version), and both CI and the no-mistakes pre-push gate run it, so local and CI can never diverge.
   It pins one exact shellcheck version and refuses to run under any other; print it with `bin/fm-lint.sh --required-version` and install that build locally.
 - Harness-adapter ownership spans detection in `bin/fm-harness.sh`, launch and hook mechanics in `bin/fm-spawn.sh`, semantic busy sources and trust gates in `bin/fm-busy-lib.sh`, delivery-only rendered guards in `bin/fm-composer-lib.sh`, cleanup in `bin/fm-teardown.sh`, shared facts and routing in `.agents/skills/harness-adapters/SKILL.md`, and per-adapter facts in the routed `.agents/skills/harness-adapter-*/SKILL.md`; the `firstmate-coding-guidelines` skill owns the validation policy for checks that depend on those harnesses.

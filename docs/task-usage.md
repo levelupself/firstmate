@@ -34,7 +34,7 @@ Legacy snapshots remain readable without being rewritten or backfilled.
 
 Usage queries are best effort and bounded by `FM_TASK_USAGE_TIMEOUT` (default 60 seconds).
 Reads query a host-wide Postgres usage store instead of running full-history codeburn scans, which cost tens of CPU-seconds on large session stores.
-The store is reached through the `psql` CLI at `FM_USAGE_PG_DSN` (default `postgresql:///firstmate_usage`); the database must already exist and accept the operator's role, and bootstrap does not check it.
+The store is reached through the `psql` CLI at `FM_USAGE_PG_DSN` (default `postgresql:///firstmate_usage`); [usage store setup](#usage-store-setup) owns its prerequisites and readiness checks.
 An unreachable store makes usage unavailable before any codeburn query runs, never zero totals.
 `bin/fm-codeburn-sessions.mjs` owns the ingest and its table layout: history through the day before yesterday (UTC) is queried from codeburn once and sealed, and each later ingest queries only the open window from yesterday onward.
 A read sums a session's rows across those windows, so totals match one full-history query without repeating it.
@@ -49,6 +49,33 @@ The first ingest queries all history and can exceed short limits on large stores
 The fleet snapshot uses its shorter `FM_FLEET_USAGE_TIMEOUT` and may serve an existing reading marked `stale:true` when a fresh reading is unavailable.
 Cleanup removes the volatile usage cache while preserving the durable snapshot.
 The live demonstration of two sequential dispatched tasks sharing a reused local copy has not yet been observed, nor has an improved live capture rate; both require dispatches after deployment.
+
+## Usage store setup
+
+Usage reporting is optional, and ordinary development and fleet operation do not need it.
+Without codeburn or a reachable store, usage reads report usage unavailable, while launches and supervision continue and cleanup only warns that it could not save a usage snapshot.
+Bootstrap lists codeburn as an optional tool and never checks, creates, or migrates the store, so enabling usage adds no startup dependency.
+
+Live usage needs three things on the host:
+
+- `codeburn` on `PATH`, installed as bootstrap's optional-tool diagnostic suggests, or named by `FM_CODEBURN_BIN`.
+- The `psql` client on `PATH`; firstmate never links a Postgres driver.
+- A running Postgres server reachable at `FM_USAGE_PG_DSN` whose database already exists and lets the operator's role connect and create tables, which holds when that role owns the database.
+
+The operator creates the database once, for example with `createdb firstmate_usage` against a local server, or exports `FM_USAGE_PG_DSN` naming an existing database in the environment firstmate runs in ([configuration.md](configuration.md#environment-variables) lists the variable).
+The first usage read, such as `bin/fm-task-usage.sh <id> --json`, then creates the two tables and ingests all history, so expect it to be the slowest.
+
+These read-only checks confirm readiness without changing the store:
+
+```sh
+command -v codeburn psql
+psql -X -A -t -d "${FM_USAGE_PG_DSN:-postgresql:///firstmate_usage}" -c 'SELECT 1'   # prints 1 when the store accepts the role
+psql -X -A -t -d "${FM_USAGE_PG_DSN:-postgresql:///firstmate_usage}" -c "SELECT to_regclass('codeburn_ingest') IS NOT NULL"   # t once an ingest has run
+```
+
+A connection error from the second command matches the `usage store unavailable (FM_USAGE_PG_DSN)` refusal a usage read prints.
+The usage behavior tests need no configured store: [`tests/lib.sh`](../tests/lib.sh) starts a throwaway socket-only cluster when the `psql` client and Postgres server binaries are installed.
+Without them, `tests/fm-task-usage.test.sh` and `tests/fm-codeburn-sessions.test.sh` print a `skip:` line, while the spend-join case in `tests/fm-spawn-dispatch-profile.test.sh` fails.
 
 ## Task taxonomy and grouped report
 
