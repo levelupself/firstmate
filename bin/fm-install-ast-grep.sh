@@ -9,6 +9,9 @@
 # deliberately never extracted or installed here.
 set -eu
 
+# shellcheck source=bin/fm-install-download-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fm-install-download-lib.sh"
+
 FM_AST_GREP_VERSION=0.45.0
 FM_AST_GREP_MAX_BYTES=15000000
 FM_AST_GREP_REPO=ast-grep/ast-grep
@@ -48,8 +51,7 @@ TMP=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fm-ast-grep.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 printf 'fm-install-ast-grep.sh: downloading %s from %s\n' "$ASSET" "$URL" >&2
-curl -fsSL --max-filesize "$FM_AST_GREP_MAX_BYTES" "$URL" -o "$TMP/$ASSET" \
-  || die "download failed for $URL (bounded at $FM_AST_GREP_MAX_BYTES bytes)"
+fm_install_download fm-install-ast-grep.sh "$URL" "$TMP/$ASSET" "$FM_AST_GREP_MAX_BYTES" || exit 1
 
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL_SHA256=$(sha256sum "$TMP/$ASSET" | awk '{print $1}')

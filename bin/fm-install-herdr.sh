@@ -10,10 +10,14 @@
 #
 # Pins Herdr v0.8.0 (protocol 19), the declared presentation-safe release.
 # Selects the official GitHub Releases asset for the host OS/arch, downloads
-# with a bounded max size, verifies SHA-256 before install, then refuses to
-# finish unless the binary reports the exact pin version and a client protocol
-# at or above the required floor (19 for the pinned real-Herdr lane).
+# within the size and elapsed-time bounds of bin/fm-install-download-lib.sh,
+# verifies SHA-256 before install, then refuses to finish unless the binary
+# reports the exact pin version and a client protocol at or above the required
+# floor (19 for the pinned real-Herdr lane).
 set -eu
+
+# shellcheck source=bin/fm-install-download-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fm-install-download-lib.sh"
 
 # Exact pin - change only with a re-verified real-Herdr matrix.
 FM_HERDR_CI_VERSION=0.8.0
@@ -60,9 +64,7 @@ TMP=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fm-herdr.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 printf 'fm-install-herdr.sh: downloading %s from %s\n' "$ASSET" "$URL" >&2
-# --fail: HTTP errors; --location: follow redirects; --max-filesize: bound.
-curl -fsSL --max-filesize "$FM_HERDR_CI_MAX_BYTES" "$URL" -o "$TMP/$ASSET" \
-  || die "download failed for $URL (bounded at $FM_HERDR_CI_MAX_BYTES bytes)"
+fm_install_download fm-install-herdr.sh "$URL" "$TMP/$ASSET" "$FM_HERDR_CI_MAX_BYTES" || exit 1
 
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL_SHA256=$(sha256sum "$TMP/$ASSET" | awk '{print $1}')

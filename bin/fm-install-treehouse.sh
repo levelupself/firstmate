@@ -12,6 +12,9 @@
 # Pins Treehouse v2.1.0, the version exercised by the local real-Herdr suite.
 set -eu
 
+# shellcheck source=bin/fm-install-download-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fm-install-download-lib.sh"
+
 FM_TREEHOUSE_CI_VERSION=2.1.0
 FM_TREEHOUSE_CI_TAG="v${FM_TREEHOUSE_CI_VERSION}"
 # Bounded download ceiling (bytes). Clears the official pinned release archives
@@ -55,8 +58,7 @@ TMP=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fm-treehouse.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 printf 'fm-install-treehouse.sh: downloading %s from %s\n' "$ARCHIVE" "$URL" >&2
-curl -fsSL --max-filesize "$FM_TREEHOUSE_CI_MAX_BYTES" "$URL" -o "$TMP/$ARCHIVE" \
-  || die "download failed for $URL (bounded at $FM_TREEHOUSE_CI_MAX_BYTES bytes)"
+fm_install_download fm-install-treehouse.sh "$URL" "$TMP/$ARCHIVE" "$FM_TREEHOUSE_CI_MAX_BYTES" || exit 1
 
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL_SHA256=$(sha256sum "$TMP/$ARCHIVE" | awk '{print $1}')

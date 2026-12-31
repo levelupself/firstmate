@@ -1204,8 +1204,17 @@ families_for_changed_path() {
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh)
       printf '%s\n' snapshot-bearings
       ;;
+    bin/fm-install-download-lib.sh)
+      # The shared bounded download; its regression drives every pinned installer.
+      printf '%s\n' __script__:fm-install-download.test.sh
+      ;;
+    bin/fm-install-shellcheck.sh)
+      printf '%s\n' pure-contract-unit
+      printf '%s\n' __script__:fm-install-download.test.sh
+      ;;
     bin/fm-install-herdr.sh|bin/fm-install-treehouse.sh|bin/fm-herdr-ci-cleanup.sh)
       printf '%s\n' pure-contract-unit
+      printf '%s\n' __script__:fm-install-download.test.sh
       # Pin or cleanup changes also select the real-Herdr family so the required
       # lane's contract coverage re-runs.
       printf '%s\n' real-herdr-gated
@@ -1216,7 +1225,7 @@ families_for_changed_path() {
       printf '%s\n' pure-contract-unit
       printf '%s\n' snapshot-bearings
       ;;
-    bin/fm-lint.sh|bin/fm-install-shellcheck.sh|\
+    bin/fm-lint.sh|\
     bin/fm-brief.sh|bin/fm-ensure-agents-md.sh|\
     bin/fm-decision-hold.sh|bin/fm-decision-surface.mjs|bin/fm-supervision*|bin/fm-transition-lib.sh|\
     bin/fm-tmux-lib.sh|bin/fm-marker-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
