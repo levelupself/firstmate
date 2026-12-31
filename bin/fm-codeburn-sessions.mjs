@@ -86,11 +86,14 @@ const validModels = models => Array.isArray(models) && models.length > 0
 
 // One codeburn-shaped row per session; fm-task-usage.mjs validates the rows it
 // owns, so a malformed window row passes through unsummed to be rejected there.
-function combine(rows) {
+// Exported so tests/fm-codeburn-sessions.test.sh can pin it without a store.
+export function combine(rows) {
   const groups = new Map()
   for (const {window, row} of rows) {
     const key = row.provider + '\0' + row.sessionId
-    groups.set(key, [...(groups.get(key) || []), {window, row}])
+    const group = groups.get(key)
+    if (group) group.push({window, row})
+    else groups.set(key, [{window, row}])
   }
   const report = []
   for (const group of groups.values()) {

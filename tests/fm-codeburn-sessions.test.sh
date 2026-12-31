@@ -6,6 +6,59 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-codeburn-sessions)
+
+# Stored window rows combine into one report row per session: totals summed,
+# models unioned in order, duplicate-window and malformed sessions passed
+# through. Grouping appends each row once rather than copying the session's
+# earlier rows, so the array elements it walks grow linearly with windows.
+node - "$ROOT/bin/fm-codeburn-sessions.mjs" <<'JS' || fail 'window rows combined differently or grouping copied earlier rows'
+import('node:url').then(({pathToFileURL}) => import(pathToFileURL(process.argv[2]))).then(({combine}) => {
+  const row = (provider, sessionId, extra) => ({provider, sessionId, models: ['GPT-5'], calls: 1, inputTokens: 1,
+    outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, cost: 0.5, ...extra})
+  const fixture = [
+    {window: '1970-01-01', row: row('codex', 'a', {startedAt: 'a0', lastActive: 'a0', models: ['GPT-4']})},
+    {window: '1970-01-01', row: row('claude', 'a', {cost: 7})},
+    {window: '1970-01-01', row: row('codex', 'dup', {calls: 2})},
+    {window: '1970-01-01', row: row('codex', 'dup', {calls: 3})},
+    {window: '1970-01-01', row: row('codex', 'bad', {models: []})},
+    {window: '2026-12-29', row: row('codex', 'a', {startedAt: 'a1', lastActive: 'a1', models: ['GPT-5', 'GPT-4'], calls: 4, cost: 1.25})},
+    {window: '2026-12-29', row: row('codex', 'neg', {cost: 2})},
+    {window: '2026-12-29', row: row('codex', 'bad', {cost: 3})},
+    {window: '2026-12-29', row: row('codex', 'solo', {cost: 9})},
+    {window: '2026-12-30', row: row('codex', 'a', {startedAt: 'a2', lastActive: 'a2', models: ['o3'], inputTokens: 10})},
+    {window: '2026-12-30', row: row('codex', 'neg', {cost: -1})},
+  ]
+  const expected = [
+    {provider: 'codex', sessionId: 'a', models: ['GPT-4', 'GPT-5', 'o3'], calls: 6, inputTokens: 12, outputTokens: 6,
+      cacheReadTokens: 9, cacheWriteTokens: 12, cost: 2.25, startedAt: 'a0', lastActive: 'a2'},
+    fixture[1].row, fixture[2].row, fixture[3].row, fixture[4].row, fixture[10].row, fixture[8].row,
+  ]
+  const got = JSON.stringify(combine(fixture))
+  if (got !== JSON.stringify(expected)) throw new Error(`fixture combined to ${got}`)
+  // Counts array elements walked through the iteration protocol while one
+  // session spread over the given number of windows is combined.
+  const measure = windows => {
+    const many = Array.from({length: windows}, (_, i) => ({window: `w${String(i).padStart(5, '0')}`,
+      row: row('codex', 'long', {startedAt: `s${i}`, models: [i % 2 ? 'GPT-5' : 'GPT-4']})}))
+    const iterate = Array.prototype[Symbol.iterator]
+    let steps = 0
+    Array.prototype[Symbol.iterator] = function () {
+      const inner = iterate.call(this)
+      return {next() { const step = inner.next(); if (!step.done) steps++; return step }, [Symbol.iterator]() { return this }}
+    }
+    let long
+    try { long = combine(many) } finally { Array.prototype[Symbol.iterator] = iterate }
+    if (long.length !== 1 || long[0].calls !== windows || long[0].cost !== windows / 2 || long[0].startedAt !== 's0'
+      || JSON.stringify(long[0].models) !== '["GPT-4","GPT-5"]') throw new Error(`${windows} windows combined to ${JSON.stringify(long)}`)
+    return steps
+  }
+  const [half, full] = [measure(1000), measure(2000)]
+  // Linear work doubles with the window count; copying each earlier row quadruples it.
+  if (full > 2.5 * half) throw new Error(`grouping walked ${half} array elements for 1000 windows but ${full} for 2000`)
+}).catch(error => { console.error(error.message); process.exit(1) })
+JS
+pass 'window rows combine per session with linear grouping work'
+
 fm_test_postgres || { echo 'skip: postgres server binaries not found'; exit 0; }
 node "$ROOT/tests/fm-codeburn-sessions-races.mjs" run "$ROOT/bin/fm-codeburn-sessions.mjs" "$TMP_ROOT/races" \
   || fail 'controlled abandoned-lock recovery races'
