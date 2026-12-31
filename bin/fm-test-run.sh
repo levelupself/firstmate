@@ -89,6 +89,10 @@
 # Inspection modes (--list, --list-families, --list-lanes,
 # --list-ci-timing-artifacts) do not run tests and keep their own exit contract.
 #
+# Every suite-mode selection (all but explicit script paths) first runs
+# bin/fm-syntax-check.sh, a seconds-long parse of every Node and Python file.
+# When it fails, the runner exits with its status before any test starts.
+#
 # Family labels, the changed-file map, and production portable-shard composition
 # live in this script only (one owner). The proven-isolated candidate set remains
 # owned by bin/fm-test-isolation-proof.sh; portable parallel shards are a
@@ -180,7 +184,7 @@ family_for_basename() {
     fm-supervision-instructions.test.sh|fm-task-delivery.test.sh|\
     fm-tmux-submit-busy.test.sh|fm-trace-context-lib.test.sh|\
     fm-transition-lib.test.sh|\
-    fm-test-run.test.sh|fm-test-isolation-proof.test.sh)
+    fm-syntax-check.test.sh|fm-test-run.test.sh|fm-test-isolation-proof.test.sh)
       printf '%s\n' pure-contract-unit
       ;;
     fm-checkpoint-helpers.test.sh|\
@@ -1733,6 +1737,19 @@ if [ "$JOBS" -gt 1 ]; then
       die "--jobs $JOBS refused: $s is not in the proven-isolated set (see bin/fm-test-isolation-proof.sh --list). Stateful families stay serial."
     fi
   done
+fi
+
+# Suite-mode selections parse every Node and Python file first, so a syntax
+# error fails in seconds with file:line instead of deep inside a long lane.
+if [ "$MODE" != scripts ]; then
+  set +e
+  "$ROOT/bin/fm-syntax-check.sh" >&2
+  syntax_rc=$?
+  set -e
+  if [ "$syntax_rc" -ne 0 ]; then
+    log "syntax precheck failed (exit $syntax_rc), so no behavior test ran; fix the file:line above"
+    exit "$syntax_rc"
+  fi
 fi
 
 # Reinforce the delivery contract where a full-suite runner will encounter it.
