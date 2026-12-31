@@ -1651,11 +1651,48 @@ test_generated_claude_settings_allow() {
   pass "the exact generated Claude settings exclusion still allows cleanup"
 }
 
+# Every worktree-resident hook file a launch writes, plus the retired OpenCode
+# turn-end plugin a copy launched before its replacement may still hold. Written
+# out independently of bin/fm-control-lib.sh, so a name dropped from the shared
+# set fails here while a name added there is planted through it as well.
+INDEPENDENT_GENERATED_HOOKS='.claude/settings.local.json
+.opencode/plugins/fm-turn-end.js
+.opencode/plugins/fm-busy-state.js
+.fm-grok-turnend
+.fm-kimi-turnend'
+
+# Set GENERATED_HOOK_NAMES to the union of the independent list and the shared
+# set, one name per line. Call it directly, never inside $(...), so a failure
+# stops the test instead of yielding an empty list.
+load_generated_hook_names() {
+  local shared
+  shared=$(fm_test_generated_hook_paths) && [ -n "$shared" ] \
+    || fail "the shared generated hook set did not resolve"
+  GENERATED_HOOK_NAMES=$(printf '%s\n%s\n' "$INDEPENDENT_GENERATED_HOOKS" "$shared" | awk 'NF && !seen[$0]++')
+}
+
+# Write each generated hook name into <wt> as a launch does: content git never
+# tracks, hidden by the exact info/exclude line spawn writes.
+plant_generated_hooks() {  # <wt> <content-prefix>
+  local wt=$1 prefix=$2 rel exclude
+  load_generated_hook_names
+  exclude=$(git -C "$wt" rev-parse --git-path info/exclude) || fail "could not resolve $wt's exclude file"
+  mkdir -p "$(dirname "$exclude")"
+  while IFS= read -r rel; do
+    mkdir -p "$(dirname "$wt/$rel")"
+    printf '%s %s\n' "$prefix" "$rel" > "$wt/$rel"
+    printf '%s\n' "$rel" >> "$exclude"
+  done <<EOF
+$GENERATED_HOOK_NAMES
+EOF
+}
+
 # Exercise artifact retirement through the real direct/recursive cleanup paths;
 # pool and Orca fixtures leave the copy in place so removal remains observable.
-test_generated_busy_plugin_cleanup() {
-  local route=$1 case_dir wt meta exclude rc=0 force='' home script
-  case_dir=$(make_case "busy-plugin-$route")
+test_generated_hook_cleanup() {
+  local route=$1 case_dir wt meta rc=0 force='' home script rel
+  case_dir=$(make_case "generated-hooks-$route")
+  load_generated_hook_names
   # Keep effort ingestion outside this artifact-only fixture: its deferred
   # writer could recreate the sandbox while the test's EXIT cleanup removes it.
   mkdir -p "$case_dir/code/bin"
@@ -1681,21 +1718,23 @@ test_generated_busy_plugin_cleanup() {
       wt="$case_dir/wt"
       meta="$case_dir/state/task-x1.meta"
       ;;
-    *) fail "unknown busy plugin route: $route" ;;
+    *) fail "unknown generated hook route: $route" ;;
   esac
   mkdir -p "$wt/.opencode/plugins"
   printf 'project plugin\n' > "$wt/.opencode/plugins/fm-busy-state-custom.js"
   if [ "$route" = tracked ]; then
-    printf 'project-owned busy plugin\n' > "$wt/.opencode/plugins/fm-busy-state.js"
+    while IFS= read -r rel; do
+      mkdir -p "$(dirname "$wt/$rel")"
+      printf 'project-owned %s\n' "$rel" > "$wt/$rel"
+      git -C "$wt" add -f -- "$rel"
+    done <<EOF
+$GENERATED_HOOK_NAMES
+EOF
   fi
   git -C "$wt" add .opencode
   git -C "$wt" commit -qm 'project-owned plugins'
   git -C "$wt" push -q origin HEAD
-  if [ "$route" != tracked ]; then
-    printf 'generated busy plugin\n' > "$wt/.opencode/plugins/fm-busy-state.js"
-    exclude=$(git -C "$wt" rev-parse --git-path info/exclude)
-    printf '.opencode/plugins/fm-busy-state.js\n' >> "$exclude"
-  fi
+  [ "$route" = tracked ] || plant_generated_hooks "$wt" generated
   case "$route" in
     orca|recursive-orca)
       sed 's/^window=firstmate:/window=/' "$meta" > "$meta.tmp"
@@ -1724,28 +1763,35 @@ SH
     FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
     FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
     "$TEARDOWN" task-x1 $force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  [ "$rc" -eq 0 ] || fail "busy-plugin-$route: cleanup failed: $(cat "$case_dir/stderr")"
-  if [ "$route" = tracked ]; then
-    assert_grep 'project-owned busy plugin' "$wt/.opencode/plugins/fm-busy-state.js" \
-      "busy-plugin-$route: project-owned exact-name plugin was changed"
-  else
-    assert_absent "$wt/.opencode/plugins/fm-busy-state.js" \
-      "busy-plugin-$route: generated busy plugin survived cleanup"
-  fi
+  [ "$rc" -eq 0 ] || fail "generated-hooks-$route: cleanup failed: $(cat "$case_dir/stderr")"
+  while IFS= read -r rel; do
+    if [ "$route" = tracked ]; then
+      assert_grep "project-owned $rel" "$wt/$rel" \
+        "generated-hooks-$route: project-owned $rel was changed"
+    else
+      assert_absent "$wt/$rel" "generated-hooks-$route: generated $rel survived cleanup"
+    fi
+  done <<EOF
+$GENERATED_HOOK_NAMES
+EOF
   assert_grep 'project plugin' "$wt/.opencode/plugins/fm-busy-state-custom.js" \
-    "busy-plugin-$route: unrelated project plugin was changed"
+    "generated-hooks-$route: unrelated project plugin was changed"
   case "$route" in
     orca|recursive-orca)
       assert_grep 'worktree rm --worktree id:busy-copy --force --json' "$case_dir/orca.log" \
-        "busy-plugin-$route: cleanup did not remove the owned Orca copy"
+        "generated-hooks-$route: cleanup did not remove the owned Orca copy"
       ;;
     *)
       assert_grep "return --force $wt" "$case_dir/treehouse.log" \
-        "busy-plugin-$route: cleanup did not return the owned copy"
+        "generated-hooks-$route: cleanup did not return the owned copy"
       ;;
   esac
-  assert_absent "$case_dir/state/task-x1.meta" "busy-plugin-$route: task record survived cleanup"
-  pass "busy-plugin-$route retires generated artifacts and preserves project plugins"
+  assert_absent "$case_dir/state/task-x1.meta" "generated-hooks-$route: task record survived cleanup"
+  if [ "$route" = tracked ]; then
+    pass "generated-hooks-$route preserves every tracked project hook through cleanup"
+  else
+    pass "generated-hooks-$route retires every generated hook file and preserves project files"
+  fi
 }
 
 # Only the recorded child is advertised to teardown's process scan. It really
@@ -4206,7 +4252,7 @@ assert_reheld_copy_untouched_and_records_retired() {  # <case-dir> <label> <head
 }
 
 test_early_torn_down_record_never_resets_a_copy_reheld_by_another_task() {
-  local case_dir rc head_before meta_before
+  local case_dir rc head_before meta_before rel
   case_dir=$(make_case reheld-copy)
   write_meta "$case_dir" no-mistakes ship
   add_pool_like_treehouse "$case_dir"
@@ -4214,6 +4260,8 @@ test_early_torn_down_record_never_resets_a_copy_reheld_by_another_task() {
   seed_allocation_acquire "$case_dir"
   early_teardown_open_pr_task "$case_dir"
   release_copy_to_second_task "$case_dir"
+  # The re-leased copy now carries the second task's own generated hooks.
+  plant_generated_hooks "$case_dir/wt" task-x2
   head_before=$(git -C "$case_dir/wt" rev-parse HEAD)
   meta_before=$(cat "$case_dir/state/task-x2.meta")
   : > "$case_dir/state/task-x1.context-watch"
@@ -4232,6 +4280,12 @@ test_early_torn_down_record_never_resets_a_copy_reheld_by_another_task() {
   kill -KILL "$SECOND_TASK_PID" 2>/dev/null || true
   expect_code 0 "$rc" "reheld-copy: retiring the merged early-torn-down record should succeed records-only"
   assert_reheld_copy_untouched_and_records_retired "$case_dir" reheld-copy "$head_before" "$meta_before"
+  while IFS= read -r rel; do
+    assert_grep "task-x2 $rel" "$case_dir/wt/$rel" \
+      "reheld-copy: records-only cleanup changed the second task's generated $rel"
+  done <<EOF
+$GENERATED_HOOK_NAMES
+EOF
   pass "a merged early-torn-down record retires records-only when the pool re-leased its copy to another task"
 }
 
@@ -5376,8 +5430,11 @@ test_lease_record_with_a_malformed_recorded_lease_refuses_and_returns_nothing() 
 
 
 # Focused red-first entry point; the ordinary suite below runs these too.
-if [ "${1:-}" = --busy-plugin ]; then
-  test_generated_busy_plugin_cleanup "${2:-direct}"
+if [ "${1:-}" = --generated-hooks ]; then
+  case "${2:-direct}" in
+    reheld) test_early_torn_down_record_never_resets_a_copy_reheld_by_another_task ;;
+    *) test_generated_hook_cleanup "${2:-direct}" ;;
+  esac
   exit $?
 fi
 
@@ -5430,8 +5487,8 @@ test_shutdown_writer_refuses edit || exit 1
 test_shutdown_writer_refuses commit || exit 1
 test_untracked_claude_command_refuses
 test_generated_claude_settings_allow
-for busy_plugin_route in direct orca recursive recursive-orca tracked; do
-  test_generated_busy_plugin_cleanup "$busy_plugin_route"
+for generated_hook_route in direct orca recursive recursive-orca tracked; do
+  test_generated_hook_cleanup "$generated_hook_route"
 done
 test_return_retry_rechecks_work
 test_independent_repository_branch_cleanup

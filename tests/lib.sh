@@ -536,3 +536,36 @@ assert_absent() {
 assert_present() {
   [ -e "$1" ] || fail "$2"
 }
+
+# --- generated hook files ---------------------------------------------------
+
+# fm_test_generated_hook_paths: print the worktree-relative generated hook
+# names every teardown route removes, as bin/fm-control-lib.sh owns them. The
+# library is sourced in a subshell so a suite need not load it.
+fm_test_generated_hook_paths() {
+  ( . "$ROOT/bin/fm-control-lib.sh" && fm_control_generated_hook_paths )
+}
+
+# fm_assert_spawn_files_in_cleanup_set <worktree> <label>: every file a real
+# spawn left outside git's tracked set in a clean fixture copy must be one of
+# those generated hook names, and spawn must change no tracked file there.
+fm_assert_spawn_files_in_cleanup_set() {
+  local wt=$1 label=$2 names status line rel
+  names=$(fm_test_generated_hook_paths) && [ -n "$names" ] \
+    || fail "$label: the generated hook cleanup set did not resolve"
+  status=$(git -C "$wt" status --porcelain --ignored --untracked-files=all) \
+    || fail "$label: could not list the copy's files outside git's tracked set"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      '?? '*|'!! '*) rel=${line#?? } ;;
+      *) fail "$label: spawn changed a tracked file in the copy: $line" ;;
+    esac
+    case $'\n'"$names"$'\n' in
+      *$'\n'"$rel"$'\n'*) : ;;
+      *) fail "$label: spawn left '$rel' in the copy, outside the generated hook cleanup set" ;;
+    esac
+  done <<EOF
+$status
+EOF
+}

@@ -312,6 +312,43 @@ test_harness_family_resolution() {
   pass "fm-control-lib: a recorded harness resolves to its verified adapter without guessing"
 }
 
+# Every teardown route removes one generated-hook set, so each worktree file a
+# relaunch retires for any adapter must belong to it, and each name must stay a
+# unique plain path inside the copy.
+test_generated_hook_paths_cover_every_adapter_worktree_wiring() {
+  local names rel harness path seen=$'\n' checked=0
+  names=$(fm_control_generated_hook_paths) \
+    || fail "fm-control-lib: the generated hook set must resolve"
+  [ -n "$names" ] || fail "fm-control-lib: the generated hook set must not be empty"
+  while IFS= read -r rel; do
+    case "$rel" in
+      ''|/*|..|../*|*/..|*/../*) fail "generated hook name '$rel' must be a plain path inside the copy" ;;
+    esac
+    case "$seen" in
+      *$'\n'"$rel"$'\n'*) fail "generated hook name '$rel' is listed twice" ;;
+    esac
+    seen="$seen$rel"$'\n'
+  done <<EOF
+$names
+EOF
+  for harness in $VERIFIED_HARNESSES; do
+    while IFS= read -r path; do
+      case "$path" in
+        /copy/*) rel=${path#/copy/} ;;
+        *) continue ;;
+      esac
+      case "$seen" in
+        *$'\n'"$rel"$'\n'*) checked=$((checked + 1)) ;;
+        *) fail "$harness worktree wiring '$rel' is missing from the generated hook set" ;;
+      esac
+    done <<EOF
+$(fm_control_harness_wiring_paths "$harness" /copy /state t1)
+EOF
+  done
+  [ "$checked" -gt 0 ] || fail "no adapter reported worktree wiring, so the coverage check was vacuous"
+  pass "fm-control-lib: every adapter's worktree wiring belongs to the one generated hook set"
+}
+
 test_prefixed_recorded_harness_reaches_each_control_verb() {
   local dir out rc
   dir=$(new_case prefixed-interrupt)
@@ -904,6 +941,7 @@ test_interrupt_sends_each_harness_verified_key
 test_opencode_interrupts_twice_and_others_once
 test_unverified_harness_is_refused
 test_harness_family_resolution
+test_generated_hook_paths_cover_every_adapter_worktree_wiring
 test_prefixed_recorded_harness_reaches_each_control_verb
 test_backend_key_capability_matrix
 test_harness_kind_capability

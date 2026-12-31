@@ -120,6 +120,7 @@ test_pi_extension_semantic_lifecycle() {
   state="$HOME_DIR/state"
   ext="$state/$id.pi-ext.ts"
   assert_present "$ext" "pi spawn did not write the per-task extension"
+  fm_assert_spawn_files_in_cleanup_set "$WT_DIR" "pi spawn"
 
   out=$(classify pi "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"
@@ -213,6 +214,7 @@ test_opencode_plugin_semantic_lifecycle() {
   state="$HOME_DIR/state"
   plugin="$WT_DIR/.opencode/plugins/fm-busy-state.js"
   assert_present "$plugin" "opencode spawn did not write the busy-state plugin"
+  fm_assert_spawn_files_in_cleanup_set "$WT_DIR" "opencode spawn"
 
   out=$(classify opencode "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"
@@ -268,6 +270,7 @@ test_claude_hooks_semantic_lifecycle() {
   state="$HOME_DIR/state"
   settings="$WT_DIR/.claude/settings.local.json"
   assert_present "$settings" "claude spawn did not write hook settings"
+  fm_assert_spawn_files_in_cleanup_set "$WT_DIR" "claude spawn"
   jq -e . "$settings" >/dev/null || fail "claude hook settings are not valid JSON"
   for ev in UserPromptSubmit Stop StopFailure SessionEnd; do
     jq -e ".hooks[\"$ev\"]" "$settings" >/dev/null || fail "claude hook settings lack $ev"
@@ -350,6 +353,7 @@ test_codex_binds_its_rollout_log_without_arming_a_push_source() {
   assert_absent "$state/$id.busy-gen" "codex must not arm a busy contract with no verified push source"
   assert_absent "$WT_DIR/.codex/hooks.json" "codex must not install unverified busy hooks"
   assert_contains "$out" 'spawned '"$id"' harness=codex' "codex spawn did not complete normally"
+  fm_assert_spawn_files_in_cleanup_set "$WT_DIR" "codex spawn"
   # The pull binding IS the wiring: it pins the sessions root and this task's
   # worktree so the classifier folds this pane's own rollout and no other.
   assert_present "$state/$id.codex-session" "codex spawn did not write its rollout binding"
