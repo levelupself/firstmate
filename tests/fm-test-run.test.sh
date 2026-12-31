@@ -143,7 +143,11 @@ init_changed_fixture_repo() {
     fm-teardown.test.sh \
     fm-backend-cmux.test.sh \
     fm-backend-zellij.test.sh \
-    fm-backend-orca.test.sh; do
+    fm-backend-orca.test.sh \
+    fm-classify-decision-key.test.sh \
+    fm-classify-corr-token.test.sh \
+    fm-watch-triage.test.sh \
+    fm-teardown-endpoint-safety.test.sh; do
     printf '#!/usr/bin/env bash\n# tests/lib.sh\n' >"$repo/tests/$script"
     chmod +x "$repo/tests/$script"
   done
@@ -153,6 +157,9 @@ init_changed_fixture_repo() {
   : >"$repo/bin/fm-crew-state.sh"
   : >"$repo/bin/fm-nm-run-lib.sh"
   : >"$repo/bin/fm-task-tmp-lib.sh"
+  : >"$repo/bin/fm-classify-lib.sh"
+  : >"$repo/bin/fm-teardown.sh"
+  : >"$repo/bin/fm-bearings-snapshot.sh"
   : >"$repo/bin/unmapped-source.sh"
   printf '# .claude/settings.json\n# .pi/extensions/fm-primary-turnend-guard.ts\n' \
     >>"$repo/tests/fm-cd-pretool-check.test.sh"
@@ -259,6 +266,74 @@ test_changed_dependency_selection_and_unmapped_failure() {
     || fail "unmapped changed source failure is not actionable: $(cat "$tmp/err")"
   rm -rf "$tmp"
   pass "changed selection covers dependents and fails closed for unmapped source"
+}
+
+assert_not_listed() {
+  local listed=$1 script=$2 msg=$3
+  if printf '%s\n' "$listed" | grep -Fxq "$script"; then
+    fail "$msg: $script was selected"
+  fi
+}
+
+test_changed_helper_selects_its_direct_regressions() {
+  local tmp repo listed rc direct
+  # The real direct regressions this selection names must exist, or the
+  # explicit selection below would silently pick nothing in the real tree.
+  for direct in fm-classify-decision-key fm-classify-corr-token fm-teardown-endpoint-safety; do
+    assert_present "$ROOT/tests/$direct.test.sh" "direct regression tests/$direct.test.sh is missing"
+  done
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-direct.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+
+  # A classifier-only edit keeps its watcher group and adds the suites that
+  # source the classifier directly, without pulling in unrelated groups.
+  printf '\n' >>"$repo/bin/fm-classify-lib.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-classify-decision-key.test.sh" "classifier selects its decision-key regression"
+  assert_contains "$listed" "tests/fm-classify-corr-token.test.sh" "classifier selects its correlation-token regression"
+  assert_contains "$listed" "tests/fm-watch-triage.test.sh" "classifier keeps its watcher group"
+  assert_contains "$listed" "tests/fm-daemon.test.sh" "classifier keeps its watcher group"
+  assert_not_listed "$listed" "tests/fm-teardown-endpoint-safety.test.sh" "classifier stays narrow"
+  assert_not_listed "$listed" "tests/fm-brief.test.sh" "classifier does not add the whole unit group"
+  git -C "$repo" add bin/fm-classify-lib.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm classifier-change
+
+  # A cleanup-only edit keeps its forge group and adds its endpoint-safety
+  # regression, not the whole dispatch group that regression is filed under.
+  printf '\n' >>"$repo/bin/fm-teardown.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-teardown-endpoint-safety.test.sh" "cleanup selects its endpoint-safety regression"
+  assert_contains "$listed" "tests/fm-teardown.test.sh" "cleanup keeps its forge group"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "cleanup keeps its forge group"
+  assert_not_listed "$listed" "tests/fm-backend.test.sh" "cleanup does not add the whole dispatch group"
+  assert_not_listed "$listed" "tests/fm-classify-decision-key.test.sh" "cleanup stays narrow"
+  git -C "$repo" add bin/fm-teardown.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm cleanup-change
+
+  # An unrelated helper edit keeps its own group and selects no direct
+  # regression of the classifier or cleanup.
+  printf '\n' >>"$repo/bin/fm-bearings-snapshot.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-bearings-snapshot.test.sh" "unrelated edit keeps its own group"
+  assert_not_listed "$listed" "tests/fm-classify-decision-key.test.sh" "unrelated edit stays narrow"
+  assert_not_listed "$listed" "tests/fm-classify-corr-token.test.sh" "unrelated edit stays narrow"
+  assert_not_listed "$listed" "tests/fm-teardown-endpoint-safety.test.sh" "unrelated edit stays narrow"
+  git -C "$repo" add bin/fm-bearings-snapshot.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm unrelated-change
+
+  # A mapped helper beside an unknown source still refuses the whole selection.
+  printf '\n' >>"$repo/bin/fm-classify-lib.sh"
+  printf '\n' >>"$repo/src/unmapped.ts"
+  set +e
+  (cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || fail "unknown source beside a mapped helper must fail with exit 2, got $rc"
+  grep -Fq 'no changed-test mapping for source path: src/unmapped.ts' "$tmp/err" \
+    || fail "unknown source refusal is not actionable: $(cat "$tmp/err")"
+  rm -rf "$tmp"
+  pass "changed helpers select their direct regressions and stay narrow"
 }
 
 test_no_selector_refuses_and_runs_nothing() {
@@ -632,6 +707,116 @@ test_portable_shard_union_and_coverage_guard() {
   [ "$first" = "tests/fm-x-mode.test.sh" ] \
     || fail "shard 1 must start with the longest proven script, got $first"
   pass "portable shard union, disjointness, and coverage guard hold"
+}
+
+# A disposable copy of the runner whose tests/ directory carries an empty stub
+# for every script in the real inventory, so the coverage guard can be driven
+# against healthy, incomplete, and fault-injected inventories offline.
+init_coverage_fixture_repo() {
+  local repo=$1 script
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  chmod +x "$repo/bin/fm-test-run.sh"
+  while IFS= read -r script; do
+    [ -n "$script" ] || continue
+    : >"$repo/$script"
+  done < <("$RUNNER" --list --all)
+}
+
+# A fixture isolation-proof producer that prints the embedded proven set and
+# then exits with the given status.
+write_coverage_proof_fixture() {
+  local repo=$1 status=$2
+  "$RUNNER" --list --proven-isolated >"$repo/proven.list"
+  cat >"$repo/bin/fm-test-isolation-proof.sh" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = --list ] && cat "$repo/proven.list"
+exit $status
+EOF
+  chmod +x "$repo/bin/fm-test-isolation-proof.sh"
+}
+
+test_coverage_guard_refuses_failed_comparisons_and_producers() {
+  local tmp repo rc real_comm
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-covfail.XXXXXX")
+  repo="$tmp/repo"
+  init_coverage_fixture_repo "$repo"
+
+  # The fixture is healthy before any fault is injected.
+  write_coverage_proof_fixture "$repo" 0
+  "$repo/bin/fm-test-run.sh" --check-coverage >"$tmp/out" 2>"$tmp/err" \
+    || fail "healthy coverage fixture must pass: $(cat "$tmp/err")"
+  grep -q '^FM_TEST_COVERAGE ok ' "$tmp/out" || fail "healthy coverage fixture printed no certificate"
+
+  # A set difference that cannot complete leaves an empty stdout; that must
+  # never read as an empty difference.
+  real_comm=$(command -v comm)
+  mkdir -p "$tmp/fakebin"
+  cat >"$tmp/fakebin/comm" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" -23 "*|*" -13 "*) exit 1 ;;
+esac
+exec "$real_comm" "\$@"
+EOF
+  chmod +x "$tmp/fakebin/comm"
+  set +e
+  PATH="$tmp/fakebin:$PATH" "$repo/bin/fm-test-run.sh" --check-coverage >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a failed set difference must fail the coverage guard"
+  grep -q 'FM_TEST_COVERAGE ok' "$tmp/out" \
+    && fail "a failed set difference must not print a coverage certificate"
+
+  # An inventory producer that printed its list but did not complete is not a
+  # trustworthy inventory, even when its partial output happens to match.
+  write_coverage_proof_fixture "$repo" 3
+  set +e
+  "$repo/bin/fm-test-run.sh" --check-coverage >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a failed inventory producer must fail the coverage guard"
+  grep -q 'FM_TEST_COVERAGE ok' "$tmp/out" \
+    && fail "a failed inventory producer must not print a coverage certificate"
+  rm -rf "$tmp"
+  pass "coverage guard refuses failed comparisons and failed inventory producers"
+}
+
+test_coverage_guard_results_hold_under_available_locales() {
+  local tmp healthy incomplete loc out rc tested=0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-covloc.XXXXXX")
+  healthy="$tmp/healthy"
+  incomplete="$tmp/incomplete"
+  init_coverage_fixture_repo "$healthy"
+  init_coverage_fixture_repo "$incomplete"
+  # A proven-isolated script missing from the directory inventory leaves the
+  # lane union larger than tests/*.test.sh.
+  rm -f "$incomplete/tests/fm-brief.test.sh"
+  while IFS= read -r loc; do
+    [ -n "$loc" ] || continue
+    tested=$((tested + 1))
+    out=$(LC_ALL="$loc" LANG="$loc" "$healthy/bin/fm-test-run.sh" --check-coverage 2>"$tmp/err") \
+      || fail "healthy coverage fixture must pass under LC_ALL=$loc: $(cat "$tmp/err")"
+    assert_contains "$out" "FM_TEST_COVERAGE ok total=$("$RUNNER" --list --all | wc -l | tr -d ' ') " \
+      "healthy coverage certificate under LC_ALL=$loc"
+    set +e
+    LC_ALL="$loc" LANG="$loc" "$incomplete/bin/fm-test-run.sh" --check-coverage >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "incomplete inventory must fail under LC_ALL=$loc"
+    grep -q 'FM_TEST_COVERAGE ok' "$tmp/out" \
+      && fail "incomplete inventory must not certify under LC_ALL=$loc"
+    grep -Fq 'tests/fm-brief.test.sh' "$tmp/err" \
+      || fail "incomplete inventory refusal must name the missing script under LC_ALL=$loc: $(cat "$tmp/err")"
+  done < <(
+    {
+      printf '%s\n' C
+      locale -a 2>/dev/null | grep -Ei '^(C\.utf-?8|en_US\.utf-?8|de_DE\.utf-?8|POSIX)$' || true
+    } | awk '!seen[$0]++'
+  )
+  [ "$tested" -gt 0 ] || fail "no locale was exercised"
+  rm -rf "$tmp"
+  pass "coverage guard keeps healthy and incomplete results under $tested available locales"
 }
 
 test_real_cockpit_e2e_is_owned_by_required_herdr_lane() {
@@ -1246,6 +1431,7 @@ test_optional_gate_family_declarations
 test_single_script_selection
 test_changed_file_selection_is_conservative
 test_changed_dependency_selection_and_unmapped_failure
+test_changed_helper_selects_its_direct_regressions
 test_no_selector_refuses_and_runs_nothing
 test_empty_selection_is_an_error
 test_exclusion_emptied_selection_is_an_error
@@ -1257,6 +1443,8 @@ test_declared_gate_skip_stays_successful
 test_fail_on_gate_skip_token
 test_exclude_family
 test_portable_shard_union_and_coverage_guard
+test_coverage_guard_refuses_failed_comparisons_and_producers
+test_coverage_guard_results_hold_under_available_locales
 test_real_cockpit_e2e_is_owned_by_required_herdr_lane
 test_portable_serial_shards_partition_the_serial_lane
 test_portable_serial_shard_lane_refusals

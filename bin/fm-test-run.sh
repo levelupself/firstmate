@@ -707,30 +707,91 @@ select_lane() {
   [ "$found" -eq 1 ] || die "lane '$want' selected no tests"
 }
 
+# The coverage guard below certifies completeness only from inventories and
+# comparisons that actually completed. Every sort, difference, and duplicate
+# scan runs under the same LC_ALL=C collation, and each helper returns nonzero
+# when its producer or comparison did not complete, so a lost inventory or an
+# unfinished comparison can never read as an empty one.
+
+# Sorted unique output of one inventory producer, written to $1.
+coverage_inventory() {
+  local out=$1
+  shift
+  "$@" >"$out.raw" || return 1
+  LC_ALL=C sort -u "$out.raw" >"$out" || return 1
+  rm -f "$out.raw"
+}
+
+# shellcheck disable=SC2329 # invoked indirectly as a coverage_inventory producer
+print_selected_scripts() {
+  printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}"
+}
+
+# Refuse a set whose inventory or comparison did not complete.
+coverage_incomplete() {
+  log "coverage guard: could not complete $1; a comparison that did not complete cannot show coverage is complete, so no coverage certificate is issued"
+}
+
+# Succeed only when sorted inventories $2 and $3 under directory $1 are equal,
+# reporting each side's difference under the given heading and labels.
+coverage_require_equal() {
+  local tmp=$1 a=$2 b=$3 heading=$4 missing_label=$5 extra_label=$6
+  if ! LC_ALL=C comm -23 "$tmp/$a" "$tmp/$b" >"$tmp/missing" \
+    || ! LC_ALL=C comm -13 "$tmp/$a" "$tmp/$b" >"$tmp/extra"; then
+    coverage_incomplete "the comparison of $a with $b"
+    return 1
+  fi
+  if [ -s "$tmp/missing" ] || [ -s "$tmp/extra" ]; then
+    log "coverage guard: $heading"
+    [ ! -s "$tmp/missing" ] || { log "$missing_label:"; cat "$tmp/missing" >&2; }
+    [ ! -s "$tmp/extra" ] || { log "$extra_label:"; cat "$tmp/extra" >&2; }
+    return 1
+  fi
+}
+
+# Succeed only when no line repeats across the given files under directory $1.
+coverage_require_no_duplicates() {
+  local tmp=$1 heading=$2
+  shift 2
+  if ! cat "$@" >"$tmp/dups.raw" \
+    || ! LC_ALL=C sort "$tmp/dups.raw" -o "$tmp/dups.raw" \
+    || ! LC_ALL=C uniq -d "$tmp/dups.raw" >"$tmp/dups"; then
+    coverage_incomplete "the duplicate scan for $heading"
+    return 1
+  fi
+  if [ -s "$tmp/dups" ]; then
+    log "coverage guard: $heading:"
+    cat "$tmp/dups" >&2
+    return 1
+  fi
+}
+
+coverage_count() {
+  local n
+  n=$(LC_ALL=C wc -l <"$1") || return 1
+  printf '%s\n' "${n//[[:space:]]/}"
+}
+
 run_coverage_guard() {
-  local tmp missing extra a b shard
+  local tmp a b pair shard proof_rc total parallel serial herdr
   local -a saved_scripts=()
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-coverage.XXXXXX")
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-coverage.XXXXXX") \
+    || die "--check-coverage could not create a temporary directory"
 
-  all_repo_tests | LC_ALL=C sort -u >"$tmp/all"
-  list_proven_isolated | LC_ALL=C sort -u >"$tmp/proven"
-  list_portable_parallel_1 | LC_ALL=C sort -u >"$tmp/s1"
-  list_portable_parallel_2 | LC_ALL=C sort -u >"$tmp/s2"
-
-  cat "$tmp/s1" "$tmp/s2" | LC_ALL=C sort | uniq -d >"$tmp/shard_dups"
-  if [ -s "$tmp/shard_dups" ]; then
-    log "coverage guard: portable parallel shards share scripts:"
-    cat "$tmp/shard_dups" >&2
+  if ! coverage_inventory "$tmp/all" all_repo_tests \
+    || ! coverage_inventory "$tmp/proven" list_proven_isolated \
+    || ! coverage_inventory "$tmp/s1" list_portable_parallel_1 \
+    || ! coverage_inventory "$tmp/s2" list_portable_parallel_2; then
+    coverage_incomplete "the test and portable shard inventories"
     rm -rf "$tmp"
     return 1
   fi
-  cat "$tmp/s1" "$tmp/s2" | LC_ALL=C sort -u >"$tmp/shards_union"
-  missing=$(comm -23 "$tmp/proven" "$tmp/shards_union" || true)
-  extra=$(comm -13 "$tmp/proven" "$tmp/shards_union" || true)
-  if [ -n "$missing" ] || [ -n "$extra" ]; then
-    log "coverage guard: portable shards must equal the proven-isolated set"
-    [ -z "$missing" ] || { log "missing from shards:"; printf '%s\n' "$missing" >&2; }
-    [ -z "$extra" ] || { log "extra beyond proven:"; printf '%s\n' "$extra" >&2; }
+
+  if ! coverage_require_no_duplicates "$tmp" "portable parallel shards share scripts" "$tmp/s1" "$tmp/s2" \
+    || ! coverage_inventory "$tmp/shards_union" cat "$tmp/s1" "$tmp/s2" \
+    || ! coverage_require_equal "$tmp" proven shards_union \
+      "portable shards must equal the proven-isolated set" \
+      "missing from shards" "extra beyond proven"; then
     rm -rf "$tmp"
     return 1
   fi
@@ -740,7 +801,12 @@ run_coverage_guard() {
   saved_scripts=("${SCRIPTS[@]+"${SCRIPTS[@]}"}")
   SCRIPTS=()
   select_lane portable-serial
-  printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}" | LC_ALL=C sort -u >"$tmp/serial"
+  if ! coverage_inventory "$tmp/serial" print_selected_scripts; then
+    SCRIPTS=("${saved_scripts[@]+"${saved_scripts[@]}"}")
+    coverage_incomplete "the portable serial lane inventory"
+    rm -rf "$tmp"
+    return 1
+  fi
   : >"$tmp/serial_shards_raw"
   shard=1
   while [ "$shard" -le "$PORTABLE_SERIAL_SHARDS" ]; do
@@ -757,25 +823,21 @@ run_coverage_guard() {
   done
   SCRIPTS=()
   select_family real-herdr-gated
-  printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}" | LC_ALL=C sort -u >"$tmp/herdr"
+  if ! coverage_inventory "$tmp/herdr" print_selected_scripts; then
+    SCRIPTS=("${saved_scripts[@]+"${saved_scripts[@]}"}")
+    coverage_incomplete "the Herdr lane inventory"
+    rm -rf "$tmp"
+    return 1
+  fi
   SCRIPTS=("${saved_scripts[@]+"${saved_scripts[@]}"}")
 
   # Every serial script runs in exactly one CI shard: no duplicate work across
   # runners, and no script silently left out of the required lane.
-  LC_ALL=C sort "$tmp/serial_shards_raw" | uniq -d >"$tmp/serial_shard_dups"
-  if [ -s "$tmp/serial_shard_dups" ]; then
-    log "coverage guard: portable serial shards share scripts:"
-    cat "$tmp/serial_shard_dups" >&2
-    rm -rf "$tmp"
-    return 1
-  fi
-  LC_ALL=C sort -u "$tmp/serial_shards_raw" >"$tmp/serial_shards"
-  missing=$(comm -23 "$tmp/serial" "$tmp/serial_shards" || true)
-  extra=$(comm -13 "$tmp/serial" "$tmp/serial_shards" || true)
-  if [ -n "$missing" ] || [ -n "$extra" ]; then
-    log "coverage guard: portable serial shards must equal the portable serial lane"
-    [ -z "$missing" ] || { log "missing from serial shards:"; printf '%s\n' "$missing" >&2; }
-    [ -z "$extra" ] || { log "extra beyond serial lane:"; printf '%s\n' "$extra" >&2; }
+  if ! coverage_require_no_duplicates "$tmp" "portable serial shards share scripts" "$tmp/serial_shards_raw" \
+    || ! coverage_inventory "$tmp/serial_shards" cat "$tmp/serial_shards_raw" \
+    || ! coverage_require_equal "$tmp" serial serial_shards \
+      "portable serial shards must equal the portable serial lane" \
+      "missing from serial shards" "extra beyond serial lane"; then
     rm -rf "$tmp"
     return 1
   fi
@@ -783,7 +845,11 @@ run_coverage_guard() {
   for pair in "shards_union:serial" "shards_union:herdr" "serial:herdr"; do
     a=${pair%%:*}
     b=${pair#*:}
-    comm -12 "$tmp/$a" "$tmp/$b" >"$tmp/overlap"
+    if ! LC_ALL=C comm -12 "$tmp/$a" "$tmp/$b" >"$tmp/overlap"; then
+      coverage_incomplete "the overlap comparison of $a with $b"
+      rm -rf "$tmp"
+      return 1
+    fi
     if [ -s "$tmp/overlap" ]; then
       log "coverage guard: overlap between $a and $b:"
       cat "$tmp/overlap" >&2
@@ -792,41 +858,47 @@ run_coverage_guard() {
     fi
   done
 
-  cat "$tmp/shards_union" "$tmp/serial" "$tmp/herdr" | LC_ALL=C sort >"$tmp/union_raw"
-  uniq -d "$tmp/union_raw" >"$tmp/union_dups"
-  if [ -s "$tmp/union_dups" ]; then
-    log "coverage guard: duplicate scripts across lanes:"
-    cat "$tmp/union_dups" >&2
-    rm -rf "$tmp"
-    return 1
-  fi
-  LC_ALL=C sort -u "$tmp/union_raw" >"$tmp/union"
-  missing=$(comm -23 "$tmp/all" "$tmp/union" || true)
-  extra=$(comm -13 "$tmp/all" "$tmp/union" || true)
-  if [ -n "$missing" ] || [ -n "$extra" ]; then
-    log "coverage guard: union of portable shards + portable serial + Herdr must equal tests/*.test.sh"
-    [ -z "$missing" ] || { log "missing from union:"; printf '%s\n' "$missing" >&2; }
-    [ -z "$extra" ] || { log "extra beyond inventory:"; printf '%s\n' "$extra" >&2; }
+  if ! coverage_require_no_duplicates "$tmp" "duplicate scripts across lanes" \
+      "$tmp/shards_union" "$tmp/serial" "$tmp/herdr" \
+    || ! coverage_inventory "$tmp/union" cat "$tmp/shards_union" "$tmp/serial" "$tmp/herdr" \
+    || ! coverage_require_equal "$tmp" all union \
+      "union of portable shards + portable serial + Herdr must equal tests/*.test.sh" \
+      "missing from union" "extra beyond inventory"; then
     rm -rf "$tmp"
     return 1
   fi
 
   if [ -x "$ROOT/bin/fm-test-isolation-proof.sh" ]; then
-    "$ROOT/bin/fm-test-isolation-proof.sh" --list | LC_ALL=C sort -u >"$tmp/proof_list"
-    if ! cmp -s "$tmp/proven" "$tmp/proof_list"; then
+    if ! coverage_inventory "$tmp/proof_list" "$ROOT/bin/fm-test-isolation-proof.sh" --list; then
+      coverage_incomplete "the bin/fm-test-isolation-proof.sh --list inventory"
+      rm -rf "$tmp"
+      return 1
+    fi
+    proof_rc=0
+    cmp -s "$tmp/proven" "$tmp/proof_list" || proof_rc=$?
+    if [ "$proof_rc" -gt 1 ]; then
+      coverage_incomplete "the comparison with bin/fm-test-isolation-proof.sh --list"
+      rm -rf "$tmp"
+      return 1
+    fi
+    if [ "$proof_rc" -ne 0 ]; then
       log "coverage guard: embedded proven-isolated set diverges from bin/fm-test-isolation-proof.sh --list"
-      comm -3 "$tmp/proven" "$tmp/proof_list" >&2 || true
+      LC_ALL=C comm -3 "$tmp/proven" "$tmp/proof_list" >&2 || true
       rm -rf "$tmp"
       return 1
     fi
   fi
 
+  if ! total=$(coverage_count "$tmp/all") \
+    || ! parallel=$(coverage_count "$tmp/shards_union") \
+    || ! serial=$(coverage_count "$tmp/serial") \
+    || ! herdr=$(coverage_count "$tmp/herdr"); then
+    coverage_incomplete "the lane counts"
+    rm -rf "$tmp"
+    return 1
+  fi
   printf 'FM_TEST_COVERAGE ok total=%s parallel=%s serial=%s serial_shards=%s herdr=%s\n' \
-    "$(wc -l <"$tmp/all" | tr -d ' ')" \
-    "$(wc -l <"$tmp/shards_union" | tr -d ' ')" \
-    "$(wc -l <"$tmp/serial" | tr -d ' ')" \
-    "$PORTABLE_SERIAL_SHARDS" \
-    "$(wc -l <"$tmp/herdr" | tr -d ' ')"
+    "$total" "$parallel" "$serial" "$PORTABLE_SERIAL_SHARDS" "$herdr"
   rm -rf "$tmp"
   return 0
 }
@@ -1032,8 +1104,15 @@ families_for_changed_path() {
       printf '%s\n' backend-dispatch
       printf '%s\n' real-herdr-gated
       ;;
+    bin/fm-classify-lib.sh)
+      # The watcher group consumes the classifier; the suites that source it
+      # directly are filed under other families, so they are named here.
+      printf '%s\n' watcher-wake-lock
+      printf '%s\n' __script__:fm-classify-decision-key.test.sh
+      printf '%s\n' __script__:fm-classify-corr-token.test.sh
+      ;;
     bin/fm-watch*|bin/fm-wake*|bin/fm-inactive-reconcile.sh|\
-    bin/fm-classify-lib.sh|bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh)
+    bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh)
       printf '%s\n' watcher-wake-lock
       ;;
     bin/fm-afk*)
@@ -1081,7 +1160,13 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' pr-forge
       ;;
-    bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-teardown.sh|bin/fm-review*.sh|\
+    bin/fm-teardown.sh)
+      # Its endpoint-safety regression is filed under backend-dispatch; that
+      # one suite is named rather than the whole dispatch group.
+      printf '%s\n' pr-forge
+      printf '%s\n' __script__:fm-teardown-endpoint-safety.test.sh
+      ;;
+    bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review*.sh|\
     bin/fm-x-*|bin/fm-check*)
       printf '%s\n' pr-forge
       ;;

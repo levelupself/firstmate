@@ -91,6 +91,7 @@ bin/fm-test-run.sh --check-coverage
 `bin/fm-test-run.sh --check-coverage` verifies that both parallel lanes partition the proven-isolated set.
 It also verifies that the parallel lanes, portable serial lane, and real-Herdr family are disjoint and cover every `tests/*.test.sh` script.
 It separately verifies that the portable serial CI shards are non-empty, disjoint, and together equal the portable serial lane.
+It exits nonzero and prints no `FM_TEST_COVERAGE ok` certificate when any inventory it reads or any comparison it makes did not complete, and every sort and comparison uses the same `LC_ALL=C` collation.
 
 ## Timing artifacts
 
