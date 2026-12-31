@@ -16,7 +16,7 @@ It rejects an identity collision, a changed title, and attempts to reopen an alr
 The `complete` subcommand unions the reviewed keys into `decision_keys=` and appends `decisions_reviewed=1` while originating task metadata is live.
 A post-teardown visual review can complete against the surviving report and durable holds without recreating volatile task metadata.
 It accepts `--none` as an explicit semantic inventory result, not as inferred absence.
-It verifies every listed identity against tasks-axi before recording completion.
+It verifies every listed identity against tasks-axi before recording completion, and accepts an identity absent from the live backlog only when its archived Done history, as `bin/fm-backlog-tsv.sh` reads it, holds a Done row carrying the resolution record.
 For an open keyed status decision, it appends a `captain-held [key=<key>]: ...` transfer event only after the matching backlog hold is durable.
 The pure status fold cannot verify that separate backlog state, so `bin/fm-classify-lib.sh` treats the event only as parking and keeps the live status decision open until an explicit resolution.
 
@@ -64,6 +64,7 @@ Additional quoted `blocked_by` regression verification date: 2026-07-17.
 Plural blocker-readiness and mixed-home projection verification date: 2026-07-22.
 Unrouted close-path verification date: 2026-08-13.
 Status-fold parking safety verification date: 2026-08-17.
+Archived resolved-hold verification date: 2026-12-31.
 Decision-surface generator verification date: 2026-08-31.
 
 The focused end-to-end regression uses only synthetic `sample` identities and decision text.
@@ -74,6 +75,7 @@ A later regression covers tasks-axi's quoted multi-entry `blocked_by` output so 
 Three further regressions cover the close paths that route no work.
 A declined decision closes with a recorded answer, satisfies `verify`, leaves Bearings' Captain's Call, and is refused while the hold still blocks routed work.
 A hold closed by a direct `tasks-axi done` reproduces the shape that fails `verify` and blocks teardown, and `repair` with a captain decision file clears both.
+A resolved hold whose Done row completed-history retention moved into the archive still satisfies `complete`, `complete --none`, `verify`, and teardown, while a missing hold or an archived hold closed with no recorded answer keeps refusing.
 An unanswered decision still blocks completion and teardown, and neither `decline` nor `repair` can close a hold that is still actively held or supply an answer with a missing or empty decision file.
 `repair` also refuses a closed captain-kind task that was never held for the captain.
 
@@ -90,6 +92,7 @@ ok - report-only unresolved decision is reproduced and completion refuses before
 ok - non-forced scout teardown always requires durable inventory verification
 ok - a declined decision closes with a recorded answer and no routed work
 ok - a decision closed outside the script is repairable and then clears teardown
+ok - an archived resolved hold satisfies completion and teardown while unanswered holds still refuse
 ok - an unanswered decision still blocks completion and resists both unrouted close paths
 ok - captain holds are idempotent, distinct, teardown-safe, Bearings-visible, and durably routed before close
 ok - completion and verification validate origins before constructing paths

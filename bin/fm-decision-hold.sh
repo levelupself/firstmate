@@ -34,6 +34,9 @@
 # complete against the surviving report and holds without recreating task state.
 # `verify` is read-only and is called by scout teardown so teardown cannot erase a
 # source before this gate has succeeded.
+# `complete` and `verify` accept a resolved hold whose Done row completed-history
+# retention already moved into data/done-archive.md, read as bin/fm-backlog-tsv.sh
+# renders it; an archived row with no resolution record, or no row, still refuses.
 #
 # `resolve` and `decline` close active holds; `repair` attests a hold already closed
 # outside this script. All three paths require a non-empty captain decision file of
@@ -308,9 +311,24 @@ verify_hold_resolved() {  # <hold-id>
   body_has_resolution_record "$body"
 }
 
+# Whether completed-history retention archived <hold-id> as a Done row carrying
+# this script's resolution record. The archived Done history is read exactly as
+# bin/fm-backlog-tsv.sh renders it; it exposes no kind, so the resolution record,
+# which only resolve, decline, and repair write onto a captain hold, is the
+# surviving provenance.
+archived_hold_resolved() {  # <hold-id>
+  local id=$1 body
+  body=$("$SCRIPT_DIR/fm-backlog-tsv.sh" "$DATA/backlog.md" "$DATA/done-archive.md" 2>/dev/null \
+    | awk -F '\t' -v id="$id" '$1 == "done" && $2 == id { print $6; exit }') || return 1
+  body_has_resolution_record "$body"
+}
+
 verify_hold_durable() {  # <hold-id>
   local id=$1 show state held kind hold_kind body
-  show=$(task_show "$id") || fail "captain decision $id is absent from $FM_HOME/data/backlog.md"
+  if ! show=$(task_show "$id"); then
+    archived_hold_resolved "$id" && return 0
+    fail "captain decision $id is absent from $FM_HOME/data/backlog.md and not durably resolved in its archived Done history"
+  fi
   state=$(show_field "$show" state)
   held=$(show_field "$show" held)
   kind=$(show_field "$show" kind)

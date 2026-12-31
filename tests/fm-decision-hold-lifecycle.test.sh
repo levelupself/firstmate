@@ -707,6 +707,85 @@ test_out_of_band_close_is_repairable_before_teardown() {
   pass "a decision closed outside the script is repairable and then clears teardown"
 }
 
+# Completed-history retention moves a resolved hold's Done row into the archive,
+# so the live backlog no longer shows it. The archived Done history is still that
+# hold's resolution, while a hold that was never recorded, or one closed with no
+# recorded answer before being archived, keeps refusing.
+test_archived_resolved_hold_still_satisfies_completion() {
+  local home id hold bare bare_hold show
+  home=$(make_home archived-resolved-hold)
+  sed 's/^done_keep = .*/done_keep = 1/' "$ROOT/.tasks.toml" > "$home/.tasks.toml"
+  id=sample-style-review
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Investigate the sample art style" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create archived-hold origin"
+  write_origin_meta "$home" "$id"
+  printf 'done: report complete\n' > "$home/state/$id.status"
+  printf '# Sample art style review\n\nOne captain choice remains.\n' > "$home/data/$id/report.md"
+  hold=$(run_decisions "$home" hold "$id" direction \
+    --title "Choose the sample art direction" --reason "captain art-direction choice pending" --repo sample) \
+    || fail "could not register the archivable hold"
+  tasks_in "$home" add sample-art-pilot "Build the sample art pilot" \
+    --kind ship --repo sample --blocked-by "$hold" >/dev/null \
+    || fail "could not route work behind the archivable hold"
+  run_decisions "$home" complete "$id" direction >/dev/null \
+    || fail "completion failed before the hold was resolved"
+  printf 'Chose the sample pilot direction.\n' > "$home/direction-decision.txt"
+  run_decisions "$home" resolve "$id" direction --decision-file "$home/direction-decision.txt" \
+    --routed-to sample-art-pilot >/dev/null || fail "could not resolve the archivable hold"
+
+  tasks_in "$home" add sample-later-work "Finish unrelated sample work" --kind ship --repo sample >/dev/null \
+    || fail "could not create the retention trigger"
+  tasks_in "$home" "done" sample-later-work >/dev/null || fail "could not trigger completed-history retention"
+  if tasks_in "$home" show "$hold" --full >/dev/null 2>&1; then
+    fail "retention did not move the resolved hold out of the live backlog"
+  fi
+  assert_grep "$hold" "$home/data/done-archive.md" "retention did not archive the resolved hold"
+
+  run_decisions "$home" verify "$id" > "$home/verify.out" 2> "$home/verify.err" \
+    || fail "verification refused an archived resolved hold: $(cat "$home/verify.err")"
+  run_decisions "$home" complete "$id" --none > "$home/none.out" 2> "$home/none.err" \
+    || fail "completion --none refused an archived resolved hold: $(cat "$home/none.err")"
+  run_decisions "$home" complete "$id" direction > "$home/keyed.out" 2> "$home/keyed.err" \
+    || fail "keyed completion refused an archived resolved hold: $(cat "$home/keyed.err")"
+
+  if run_decisions "$home" complete "$id" never-held > "$home/missing.out" 2> "$home/missing.err"; then
+    fail "completion accepted a decision with no recorded hold anywhere"
+  fi
+  assert_grep "is absent from" "$home/missing.err" "a missing hold must still be named absent"
+
+  bare=sample-bare-review
+  mkdir -p "$home/data/$bare"
+  tasks_in "$home" add "$bare" "Investigate the sample bare close" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the bare-close origin"
+  write_origin_meta "$home" "$bare"
+  printf 'done: report complete\n' > "$home/state/$bare.status"
+  printf '# Sample bare close\n\nOne captain choice remains.\n' > "$home/data/$bare/report.md"
+  bare_hold=$(run_decisions "$home" hold "$bare" submission \
+    --title "Choose the sample bare submission" --reason "captain bare-submission choice pending" --repo sample) \
+    || fail "could not register the bare-close hold"
+  run_decisions "$home" complete "$bare" submission >/dev/null \
+    || fail "completion failed before the bare close"
+  tasks_in "$home" "done" "$bare_hold" >/dev/null || fail "could not reproduce the bare close"
+  tasks_in "$home" add sample-more-work "Finish more sample work" --kind ship --repo sample >/dev/null \
+    || fail "could not create the second retention trigger"
+  tasks_in "$home" "done" sample-more-work >/dev/null || fail "could not archive the bare close"
+  assert_grep "$bare_hold" "$home/data/done-archive.md" "retention did not archive the bare close"
+  if run_decisions "$home" verify "$bare" > "$home/bare-verify.out" 2> "$home/bare-verify.err"; then
+    fail "verification accepted an archived hold closed with no recorded answer"
+  fi
+  if run_teardown "$home" "$bare" > "$home/bare-teardown.out" 2> "$home/bare-teardown.err"; then
+    fail "teardown proceeded past an archived hold closed with no recorded answer"
+  fi
+  assert_present "$home/state/$bare.meta" "refused teardown removed the bare-close metadata"
+
+  run_teardown "$home" "$id" >/dev/null 2> "$home/teardown.err" \
+    || fail "teardown refused an origin whose resolved hold was archived: $(cat "$home/teardown.err")"
+  show=$(tasks_in "$home" show sample-art-pilot --full)
+  assert_contains "$show" "blocked: no" "the archived hold left its routed work blocked"
+  pass "an archived resolved hold satisfies completion and teardown while unanswered holds still refuse"
+}
+
 # The unrouted close paths must not become a way past the gate. An unanswered
 # decision keeps blocking cleanup, and neither new path can manufacture an answer.
 test_unanswered_decision_still_blocks_completion_and_teardown() {
@@ -906,6 +985,7 @@ test_uninventoried_report_decision_refuses_completion
 test_scout_teardown_always_requires_inventory_verification
 test_declined_decision_closes_without_routed_work
 test_out_of_band_close_is_repairable_before_teardown
+test_archived_resolved_hold_still_satisfies_completion
 test_unanswered_decision_still_blocks_completion_and_teardown
 test_structured_holds_survive_teardown_and_route_resolution
 test_origin_slug_validation_precedes_path_construction
