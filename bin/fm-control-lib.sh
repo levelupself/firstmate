@@ -194,6 +194,34 @@ fm_control_backend_state_verified() {  # <backend>
   return 1
 }
 
+# The worktree-resident hook files bin/fm-spawn.sh generates in a task copy,
+# one "<adapter> <path relative to the copy root>" row each. This is the one
+# owner of those names: a relaunch retires one adapter's rows through
+# fm_control_harness_wiring_paths, and every teardown cleanup route removes all
+# rows through fm_control_generated_hook_paths, because one copy can outlive
+# incarnations on several adapters. Adapter `-` marks a retired name that no
+# current launch writes but an older copy may still hold: the OpenCode turn-end
+# plugin that the busy-state plugin replaced.
+fm_control_worktree_hook_rows() {
+  printf '%s\n' \
+    'claude .claude/settings.local.json' \
+    '- .opencode/plugins/fm-turn-end.js' \
+    'opencode .opencode/plugins/fm-busy-state.js' \
+    'grok .fm-grok-turnend' \
+    'kimi .fm-kimi-turnend'
+}
+
+# Every generated hook name a launch may have left in a task copy, relative to
+# the copy root, one per line, retired names included.
+fm_control_generated_hook_paths() {
+  local rel
+  while IFS=' ' read -r _ rel; do
+    printf '%s\n' "$rel"
+  done <<EOF
+$(fm_control_worktree_hook_rows)
+EOF
+}
+
 # The per-task wiring artifacts a harness leaves behind, so a relaunch that
 # changes harness (or re-arms the same one with a fresh busy generation) can
 # clear the previous incarnation's wiring instead of leaving a stale hook
@@ -201,23 +229,21 @@ fm_control_backend_state_verified() {  # <backend>
 # line: worktree-resident hook files and firstmate-owned state tokens only,
 # never a harness's own managed config.
 fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id>
-  local harness=${1-} wt=${2-} state=${3-} id=${4-}
+  local harness=${1-} wt=${2-} state=${3-} id=${4-} adapter rel
   [ -n "$wt" ] && [ -n "$state" ] && [ -n "$id" ] || return 1
+  while IFS=' ' read -r adapter rel; do
+    # A retired name belongs to no adapter, so no relaunch retires it.
+    if [ "$adapter" = "$harness" ] && [ "$adapter" != - ]; then
+      printf '%s\n' "$wt/$rel"
+    fi
+  done <<EOF
+$(fm_control_worktree_hook_rows)
+EOF
   case "$harness" in
-    claude)
-      printf '%s\n' "$wt/.claude/settings.local.json"
-      printf '%s\n' "$state/$id.turn-progress"
-      ;;
-    opencode) printf '%s\n' "$wt/.opencode/plugins/fm-busy-state.js" ;;
+    claude) printf '%s\n' "$state/$id.turn-progress" ;;
     pi|pi-signed) printf '%s\n' "$state/$id.pi-ext.ts" ;;
-    grok)
-      printf '%s\n' "$wt/.fm-grok-turnend"
-      printf '%s\n' "$state/$id.grok-turnend-token"
-      ;;
-    kimi)
-      printf '%s\n' "$wt/.fm-kimi-turnend"
-      printf '%s\n' "$state/$id.kimi-turnend-token"
-      ;;
+    grok) printf '%s\n' "$state/$id.grok-turnend-token" ;;
+    kimi) printf '%s\n' "$state/$id.kimi-turnend-token" ;;
     muse)
       # muse installs no hook: its busy source is its own session event log,
       # bound to the pane by these two firstmate-owned sidecars. A relaunch

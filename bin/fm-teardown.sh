@@ -982,6 +982,23 @@ remove_kimi_turnend_auth() {
   rm -f -- "$path"
 }
 
+# The generated hook names are owned by bin/fm-control-lib.sh, so every cleanup
+# route removes the same set. This removes them all in one rm for a route that
+# owns the copy outright; a route that must preserve tracked project hooks keeps
+# that policy at its own call site.
+remove_generated_hook_files() {  # <worktree>
+  local wt=$1 names rel paths=()
+  names=$(fm_control_generated_hook_paths) || return 1
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    paths+=("$wt/$rel")
+  done <<EOF
+$names
+EOF
+  [ "${#paths[@]}" -gt 0 ] || return 0
+  rm -f "${paths[@]}"
+}
+
 retire_busy_state() {
   local state_dir=$1 id=$2 gen=${3:-}
   if [ -n "$gen" ]; then
@@ -3048,18 +3065,14 @@ cleanup_firstmate_home_children() {
     elif [ "$child_backend" = orca ]; then
       if [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
-        rm -f "$child_wt/.claude/settings.local.json" "$child_wt/.opencode/plugins/fm-turn-end.js" \
-          "$child_wt/.opencode/plugins/fm-busy-state.js" \
-          "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend"
+        remove_generated_hook_files "$child_wt"
       fi
       fm_backend_remove_worktree "$child_backend" "$child_orca_worktree_id" || return 1
     elif [ "$child_records_only" = 1 ]; then
       : # Only this child's endpoint and records are retired; the copy is released.
     elif [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
       validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
-      rm -f "$child_wt/.claude/settings.local.json" "$child_wt/.opencode/plugins/fm-turn-end.js" \
-        "$child_wt/.opencode/plugins/fm-busy-state.js" \
-        "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend"
+      remove_generated_hook_files "$child_wt"
       if [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
         # Never replace a pool ownership refusal (or another return failure)
         # with raw deletion. Preserve the child's records for an honest retry.
@@ -3317,9 +3330,7 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
         git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
       fi
     fi
-    rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
-      "$WT/.opencode/plugins/fm-busy-state.js" \
-      "$WT/.fm-grok-turnend" "$WT/.fm-kimi-turnend"
+    remove_generated_hook_files "$WT"
   fi
   [ -z "$T_ORCA" ] || fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" 2>/dev/null || true
   fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID"
@@ -3344,8 +3355,12 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   fi
   # Ordinary ships keep tracked project hooks clean for the repeated proof;
   # scouts and explicit discards retain their existing artifact removal.
-  for hook_path in .claude/settings.local.json .opencode/plugins/fm-turn-end.js \
-    .opencode/plugins/fm-busy-state.js .fm-grok-turnend .fm-kimi-turnend; do
+  generated_hook_paths=$(fm_control_generated_hook_paths) || {
+    echo "REFUSED: cannot resolve generated hook names for $WT; preserving the copy and task state." >&2
+    exit 1
+  }
+  while IFS= read -r hook_path; do
+    [ -n "$hook_path" ] || continue
     if [ "$FORCE" != --force ] && [ "$KIND" != scout ]; then
       tracked_hook=$(git -C "$WT" ls-files -- "$hook_path" 2>/dev/null) || {
         echo "REFUSED: cannot inspect generated hook ownership in $WT; preserving the copy and task state." >&2
@@ -3354,7 +3369,9 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
       [ -z "$tracked_hook" ] || continue
     fi
     rm -f "$WT/$hook_path"
-  done
+  done <<EOF
+$generated_hook_paths
+EOF
   # Kills remaining processes in the worktree (including the agent), resets, returns
   # to pool. treehouse resolves the pool from the working directory, so run it from
   # the project. teardown_treehouse_return tolerates transient and stale git locks
